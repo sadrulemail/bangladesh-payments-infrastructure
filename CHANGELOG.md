@@ -3,6 +3,8 @@
 All notable changes to TakaRail. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
@@ -81,5 +83,6 @@ The first complete release, built on 2026-11-10 and hardened on 2026-11-22.
   formulas.
 - Sign-in refuses an unknown username as slowly as a wrong passphrase and pauses after five failures.
 
-[1.1.0]: https://github.com/sadrulemail/bangladesh-payments-infrastructure/compare/f608302...HEAD
+[Unreleased]: https://github.com/sadrulemail/bangladesh-payments-infrastructure/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/sadrulemail/bangladesh-payments-infrastructure/compare/f608302...v1.1.0
 [1.0.0]: https://github.com/sadrulemail/bangladesh-payments-infrastructure/commit/f608302
