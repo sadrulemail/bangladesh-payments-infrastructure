@@ -52,6 +52,10 @@ export function humanise(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A count with its noun, for instance "1 movement" and "3 movements". */
+export const countOf = (count: number, singular: string, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
+
 /** Share of `part` in `whole` as a percentage with one decimal. */
 export function percentage(part: string | bigint, whole: string | bigint): string {
   const denominator = BigInt(whole);

@@ -24,6 +24,7 @@ const NAVIGATION: NavItem[] = [
     label: "Reserves",
     pending: (overview) => overview.pending.issuance + overview.pending.redemptions,
   },
+  { to: "/monitoring", label: "Monitoring", pending: (overview) => overview.pending.alerts },
   { to: "/directory", label: "Directory" },
   { to: "/ledger", label: "Ledger" },
   { to: "/reports", label: "Reports" },

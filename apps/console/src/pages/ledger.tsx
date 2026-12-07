@@ -12,7 +12,7 @@ import {
   TxHash,
 } from "../components/ui";
 import { api, describeError } from "../lib/api";
-import { compactTaka, formatDateTime } from "../lib/format";
+import { compactTaka, countOf, formatDateTime } from "../lib/format";
 import { useApi } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 import type { JournalEntry, ReconciliationRun, TrialBalance } from "../lib/types";
@@ -67,7 +67,9 @@ const RUN_COLUMNS: Column<ReconciliationRun>[] = [
       <span>
         <StatusBadge status={run.status} />
         {run.mismatches.length > 0 && (
-          <span className="block text-xs text-critical">{run.mismatches.length} wallets differ</span>
+          <span className="block text-xs text-critical">
+            {countOf(run.mismatches.length, "wallet")} {run.mismatches.length === 1 ? "differs" : "differ"}
+          </span>
         )}
         {run.status === "Shortfall" && (
           <span className="block text-xs text-critical">Supply exceeds the reserve statement</span>
@@ -105,7 +107,7 @@ export function LedgerPage() {
         description="Every token movement posts a balanced journal entry. The books are reconciled against chain balances and the reserve statement."
         actions={
           <RoleGate roles={RECONCILERS}>
-            <Button variant="primary" onClick={reconcile}>
+            <Button variant="primary" onClick={() => void reconcile()}>
               Reconcile now
             </Button>
           </RoleGate>

@@ -10,7 +10,7 @@ interface Toast {
 }
 
 interface ToastState {
-  notify(tone: Tone, title: string, detail?: string): void;
+  notify: (tone: Tone, title: string, detail?: string) => void;
 }
 
 const ToastContext = createContext<ToastState | null>(null);

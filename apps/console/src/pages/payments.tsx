@@ -147,7 +147,7 @@ function PayMerchantDialog({ onClose }: { onClose: () => void }) {
           <Field label="QR payload" hint="Paste the text of a Bangla QR code. Generate one under Directory, Merchants.">
             <Textarea rows={4} value={qrPayload} onChange={(event) => setQrPayload(event.target.value)} />
           </Field>
-          <Button small onClick={readQr} disabled={qrPayload.trim().length < 20}>
+          <Button small onClick={() => void readQr()} disabled={qrPayload.trim().length < 20}>
             Read code
           </Button>
           {qrError && <p className="text-sm text-critical">{qrError}</p>}
@@ -185,7 +185,7 @@ function TransferDialog({ onClose }: { onClose: () => void }) {
   const [payer, setPayer] = useState("");
   const [payee, setPayee] = useState("");
   const [amount, setAmount] = useState("");
-  const [reference, setReference] = useState(`E2E-${Date.now().toString().slice(-9)}`);
+  const [reference, setReference] = useState(() => `E2E-${Date.now().toString().slice(-9)}`);
   const [purpose, setPurpose] = useState("FAMI");
   const payees = (everyone.data ?? []).filter((account) => isPerson(account) && account.address !== payer);
 

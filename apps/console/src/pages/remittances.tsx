@@ -23,6 +23,7 @@ import {
 } from "../components/ui";
 import {
   compactTaka,
+  countOf,
   formatBps,
   formatDateTime,
   formatForeign,
@@ -32,7 +33,7 @@ import {
 } from "../lib/format";
 import { useApi, useCommand } from "../lib/hooks";
 import { hasRole, useOperator } from "../lib/session";
-import type { Account, Corridor, DistrictRow, Policy, Quote, Remittance } from "../lib/types";
+import type { Account, Corridor, DistrictRow, IncentivesOwed, Policy, Quote, Remittance } from "../lib/types";
 
 const AMOUNT = /^\d+(\.\d{1,2})?$/;
 
@@ -83,7 +84,7 @@ function SendRemittanceDialog({ corridors, onClose }: { corridors: Corridor[]; o
   const [beneficiary, setBeneficiary] = useState("");
   const [sourceAmount, setSourceAmount] = useState("");
   const [purpose, setPurpose] = useState("FAMI");
-  const [senderRef, setSenderRef] = useState(`REM-${Date.now().toString().slice(-10)}`);
+  const [senderRef, setSenderRef] = useState(() => `REM-${Date.now().toString().slice(-10)}`);
 
   const corridor = corridors.find((item) => item.id === corridorId);
   const validAmount = AMOUNT.exec(sourceAmount) !== null && Number(sourceAmount) > 0;
@@ -254,6 +255,79 @@ function FundPoolDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** Incentives deferred because the pool was short when their remittance paid out, oldest first. */
+function IncentivesOwedCard() {
+  const operator = useOperator();
+  const owed = useApi<IncentivesOwed>("/v1/remittances/incentives-owed");
+  const command = useCommand();
+  const data = owed.data;
+  if (!data || data.count === 0) return null;
+
+  const pool = BigInt(data.pool);
+  const mayPay = hasRole(operator, ["treasury"]);
+
+  return (
+    <Card
+      className="mt-4"
+      title="Incentives owed"
+      subtitle={`${formatTaka(data.total)} owed on ${countOf(data.count, "remittance")} paid while the pool was short; ${formatTaka(data.pool)} in the pool. Oldest first.`}
+      flush
+    >
+      <DataTable
+        rowKey={(item) => item.id}
+        rows={data.remittances}
+        columns={[
+          {
+            header: "Remittance",
+            cell: (item) => (
+              <span className="whitespace-nowrap">
+                {item.id}
+                <span className="block text-xs text-ink-3">
+                  {item.corridorId} &middot; {item.originatorName}
+                </span>
+              </span>
+            ),
+          },
+          {
+            header: "Beneficiary",
+            cell: (item) => <Party label={item.beneficiaryLabel} address={item.beneficiary} />,
+          },
+          {
+            header: "Paid out",
+            cell: (item) => <span className="whitespace-nowrap text-ink-2">{formatDateTime(item.settledAt)}</span>,
+          },
+          { header: "Payout", align: "right", cell: (item) => <Money value={item.amount} muted /> },
+          { header: "Incentive", align: "right", cell: (item) => <Money value={item.incentive} /> },
+          {
+            header: "",
+            align: "right",
+            cell: (item) => {
+              if (!mayPay) return null;
+              const short = BigInt(item.incentive) > pool;
+              return (
+                <Button
+                  small
+                  variant="primary"
+                  disabled={short || command.isPending}
+                  title={short ? "Fund the incentive pool first" : undefined}
+                  onClick={() =>
+                    command.mutate({
+                      path: `/v1/remittances/${item.id}/incentive`,
+                      done: `Incentive on remittance ${item.id} paid`,
+                    })
+                  }
+                >
+                  Pay incentive
+                </Button>
+              );
+            },
+          },
+        ]}
+      />
+    </Card>
+  );
+}
+
 export function RemittancesPage() {
   const operator = useOperator();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
@@ -321,9 +395,12 @@ export function RemittancesPage() {
         <span className="whitespace-nowrap">
           <Money value={item.amount} />
           {item.status === "Paid" && (
-            <span className="block text-xs text-ink-3">
+            <span
+              className="block text-xs text-ink-3"
+              title={item.incentiveSettledAt ? `Incentive paid ${formatDateTime(item.incentiveSettledAt)}` : undefined}
+            >
               + {formatTaka(item.incentive)}
-              {item.incentivePaid ? "" : " deferred"}
+              {item.incentivePaid ? (item.incentiveSettledAt ? " paid later" : "") : " deferred"}
             </span>
           )}
         </span>
@@ -445,6 +522,8 @@ export function RemittancesPage() {
           empty="No remittance matches this filter."
         />
       </Card>
+
+      <IncentivesOwedCard />
 
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
         <Card title="Gateway policy" subtitle="Enforced by the contract on every remittance.">

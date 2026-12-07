@@ -22,7 +22,7 @@ import {
   Textarea,
   TxHash,
 } from "../components/ui";
-import { formatDateTime, formatTaka, purposeLabel } from "../lib/format";
+import { countOf, formatDateTime, formatTaka, purposeLabel } from "../lib/format";
 import { useApi, useCommand } from "../lib/hooks";
 import { hasRole, useOperator } from "../lib/session";
 import type { Account, Batch, BatchDetail } from "../lib/types";
@@ -152,7 +152,7 @@ function NewBatchDialog({ onClose }: { onClose: () => void }) {
             <span className="text-critical">{parsed.error}</span>
           ) : (
             <span className="text-ink-2">
-              {parsed.payouts.length} payouts &middot; total {formatTaka(total)}
+              {countOf(parsed.payouts.length, "payout")} &middot; total {formatTaka(total)}
             </span>
           )}
         </p>
@@ -221,7 +221,7 @@ function BatchDialog({ id, onClose }: { id: string; onClose: () => void }) {
                   disabled={pending === 0 || command.isPending}
                   onClick={() => run("execute", "Payouts executed")}
                 >
-                  Execute {pending > 0 ? `${Math.min(pending, 40)} payouts` : "payouts"}
+                  Execute {pending > 0 ? countOf(Math.min(pending, 40), "payout") : "payouts"}
                 </Button>
               </>
             )}

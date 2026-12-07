@@ -262,6 +262,10 @@ const STATUS_TONES: Record<string, Tone> = {
   Reclaimed: "neutral",
   Closed: "neutral",
   Suspended: "critical",
+  // Alerts of transaction monitoring.
+  Open: "warning",
+  Cleared: "good",
+  Reported: "critical",
 };
 
 const STATUS_LABELS: Record<string, string> = {

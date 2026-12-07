@@ -10,6 +10,7 @@ import { ToastProvider } from "./lib/toast";
 import { DirectoryPage } from "./pages/directory";
 import { DisbursementsPage } from "./pages/disbursements";
 import { LedgerPage } from "./pages/ledger";
+import { MonitoringPage } from "./pages/monitoring";
 import { OverviewPage } from "./pages/overview";
 import { PaymentsPage } from "./pages/payments";
 import { RemittancesPage } from "./pages/remittances";
@@ -35,6 +36,7 @@ function App() {
         <Route path="/remittances" element={<RemittancesPage />} />
         <Route path="/disbursements" element={<DisbursementsPage />} />
         <Route path="/reserves" element={<ReservesPage />} />
+        <Route path="/monitoring" element={<MonitoringPage />} />
         <Route path="/directory" element={<DirectoryPage />} />
         <Route path="/ledger" element={<LedgerPage />} />
         <Route path="/reports" element={<ReportsPage />} />

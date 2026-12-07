@@ -1,4 +1,4 @@
-import { CUSTOMER_TIERS } from "@takarail/sdk/domain";
+import { CUSTOMER_TIERS, MERCHANT_CATEGORIES } from "@takarail/sdk/domain";
 import { useState } from "react";
 
 import {
@@ -21,11 +21,12 @@ import {
   Tag,
   TxHash,
 } from "../components/ui";
-import { api, describeError } from "../lib/api";
-import { formatBps, formatDateTime, formatTaka, humanise } from "../lib/format";
+import { api, describeError, download } from "../lib/api";
+import { formatBps, formatDate, formatDateTime, formatTaka, humanise, shortAddress } from "../lib/format";
 import { useApi, useCommand } from "../lib/hooks";
 import { hasRole, useOperator } from "../lib/session";
-import type { Account, AccountDetail, Institution, Merchant, Policy } from "../lib/types";
+import { useToast } from "../lib/toast";
+import type { Account, AccountDetail, Institution, Merchant, Policy, Statement } from "../lib/types";
 
 const TABS = [
   { value: "institutions", label: "Institutions" },
@@ -35,8 +36,16 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["value"];
 
+/** Merchant ids are short codes; names and cities print on the Bangla QR code, which takes ASCII only. */
+const MERCHANT_ID = /^[A-Z0-9-]{2,31}$/;
+const QR_TEXT = /^[\x20-\x7e]{2,}$/;
+
 const unlimited = (value: string) =>
   value === "0" ? <span className="text-ink-3">No limit</span> : <Money value={value} />;
+
+/** Name of an account in a list: its holder, or the institution whose settlement account it is. */
+const accountName = (account: Account) =>
+  account.label ?? (account.tier === "Institution" ? `${account.institutionName} settlement` : account.address);
 
 // ------------------------------------------------------------------ accounts
 
@@ -98,12 +107,250 @@ function OpenAccountDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+function StatementFigure({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg bg-sunken px-3 py-2">
+      <div className="text-xs text-ink-2">{label}</div>
+      <div className="mt-0.5 font-semibold">
+        <Money value={value} />
+      </div>
+    </div>
+  );
+}
+
+/** Movements of an account over a period, with the balance after each one, as the holder would read them. */
+function StatementDialog({
+  account,
+  onBack,
+  onClose,
+}: {
+  account: AccountDetail;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const { notify } = useToast();
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const period = new URLSearchParams();
+  if (from) period.set("from", from);
+  if (to) period.set("to", to);
+  const base = `/v1/accounts/${account.address}/statement`;
+  const search = period.toString();
+  const statement = useApi<Statement>(search ? `${base}?${search}` : base);
+  const data = statement.data;
+  // Until the operator picks a date, each field shows the one the API applied.
+  const shownFrom = from || data?.from || "";
+  const shownTo = to || data?.to || "";
+
+  const saveCsv = async () => {
+    if (!data) return;
+    const csv = new URLSearchParams({ from: data.from, to: data.to, format: "csv" });
+    try {
+      await download(`${base}?${csv.toString()}`, `statement-${account.address}-${data.from}-${data.to}.csv`);
+    } catch (error) {
+      notify("critical", "The statement could not be downloaded", describeError(error));
+    }
+  };
+
+  return (
+    <Dialog
+      wide
+      open
+      onClose={onClose}
+      title={`Statement of ${account.label ?? shortAddress(account.address)}`}
+      description={
+        data
+          ? `${formatDate(data.from)} to ${formatDate(data.to)}, by business day in Dhaka. ${account.tier} account at ${account.institutionName}.`
+          : "By business day in Dhaka. Without dates, the last 30 days."
+      }
+      footer={
+        <>
+          <Button onClick={onBack}>Back to the account</Button>
+          <Button variant="primary" disabled={!data} onClick={() => void saveCsv()}>
+            Download CSV
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="From">
+          <Input
+            type="date"
+            className="w-40"
+            value={shownFrom}
+            max={shownTo || undefined}
+            onChange={(event) => setFrom(event.target.value)}
+          />
+        </Field>
+        <Field label="To">
+          <Input
+            type="date"
+            className="w-40"
+            value={shownTo}
+            min={shownFrom || undefined}
+            onChange={(event) => setTo(event.target.value)}
+          />
+        </Field>
+        {(from || to) && (
+          <Button
+            small
+            variant="ghost"
+            onClick={() => {
+              setFrom("");
+              setTo("");
+            }}
+          >
+            Last 30 days
+          </Button>
+        )}
+      </div>
+
+      {statement.error ? (
+        <p className="text-sm text-critical">{describeError(statement.error)}</p>
+      ) : !data ? (
+        <Loading />
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <StatementFigure label="Opening balance" value={data.openingBalance} />
+            <StatementFigure label="Money in" value={data.totalIn} />
+            <StatementFigure label="Money out" value={data.totalOut} />
+            <StatementFigure label="Closing balance" value={data.closingBalance} />
+          </div>
+          <div className="-mx-5 max-h-80 overflow-y-auto border-t border-line">
+            <DataTable
+              rowKey={(line) => line.index}
+              rows={data.lines.map((line, index) => ({ ...line, index }))}
+              empty="No movement in this period."
+              columns={[
+                {
+                  header: "Booked",
+                  cell: (line) => <span className="whitespace-nowrap text-ink-2">{formatDateTime(line.bookedAt)}</span>,
+                },
+                {
+                  header: "Description",
+                  cell: (line) => (
+                    <span className="block min-w-0">
+                      <span className="block">{line.description}</span>
+                      <span className="block font-mono text-xs text-ink-3" title={line.counterparty}>
+                        {shortAddress(line.counterparty)}
+                      </span>
+                    </span>
+                  ),
+                },
+                {
+                  header: "Money in",
+                  align: "right",
+                  cell: (line) => (line.moneyIn === "0" ? null : <Money value={line.moneyIn} />),
+                },
+                {
+                  header: "Money out",
+                  align: "right",
+                  cell: (line) => (line.moneyOut === "0" ? null : <Money value={line.moneyOut} />),
+                },
+                { header: "Balance", align: "right", cell: (line) => <Money value={line.balance} /> },
+                { header: "Transaction", cell: (line) => <TxHash hash={line.txHash} /> },
+              ]}
+            />
+          </div>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+/** Moves funds out of an account under a court or supervisory order. */
+function LegalOrderDialog({
+  account,
+  onBack,
+  onClose,
+}: {
+  account: AccountDetail;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const accounts = useApi<Account[]>("/v1/accounts?limit=200");
+  const command = useCommand(onBack);
+  const [to, setTo] = useState("");
+  const [amount, setAmount] = useState("");
+  const [orderRef, setOrderRef] = useState("");
+  // Settlement modules hold funds they owe under instructions; an order never moves funds into one.
+  const receivers = (accounts.data ?? []).filter(
+    (item) => item.address !== account.address && item.status === "Active" && item.tier !== "System",
+  );
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={`Legal order on ${account.label ?? shortAddress(account.address)}`}
+      description="Moves funds out of the account under a court or supervisory order, a frozen account included. The receiving account must be active and stay within the balance cap of its tier."
+      footer={
+        <>
+          <Button onClick={onBack}>Back to the account</Button>
+          <Button
+            variant="danger"
+            disabled={!to || !amount || !orderRef.trim() || command.isPending}
+            onClick={() =>
+              command.mutate({
+                path: `/v1/accounts/${account.address}/legal-order`,
+                done: "Legal order carried out",
+                body: { to, amount, orderRef: orderRef.trim() },
+              })
+            }
+          >
+            Carry out the order
+          </Button>
+        </>
+      }
+    >
+      <Facts
+        items={[
+          ["Status", <StatusBadge key="status" status={account.status} />],
+          ["Balance on chain", <Money key="balance" value={account.chainBalance} />],
+        ]}
+      />
+      <Field label="Receiving account">
+        <Select value={to} onChange={(event) => setTo(event.target.value)}>
+          <option value="">Select an account</option>
+          {receivers.map((item) => (
+            <option key={item.address} value={item.address}>
+              {accountName(item)} &middot; {item.tier} &middot; {item.institutionName}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Amount in taka">
+          <Input
+            inputMode="decimal"
+            placeholder="0.00"
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+          />
+        </Field>
+        <Field label="Order reference" hint="Recorded on chain with the movement.">
+          <Input value={orderRef} maxLength={31} onChange={(event) => setOrderRef(event.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+type AccountView = "account" | "statement" | "legal-order";
+
 function AccountDialog({ address, onClose }: { address: string; onClose: () => void }) {
   const operator = useOperator();
   const { data: account } = useApi<AccountDetail>(`/v1/accounts/${address}`);
-  const command = useCommand();
+  const [view, setView] = useState<AccountView>("account");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
+  const [tier, setTier] = useState("");
+  const [closing, setClosing] = useState(false);
+  const command = useCommand(() => {
+    setTier("");
+    setClosing(false);
+  });
 
   if (!account) {
     return (
@@ -112,9 +359,15 @@ function AccountDialog({ address, onClose }: { address: string; onClose: () => v
       </Dialog>
     );
   }
+  const back = () => setView("account");
+  if (view === "statement") return <StatementDialog account={account} onBack={back} onClose={onClose} />;
+  if (view === "legal-order") return <LegalOrderDialog account={account} onBack={back} onClose={onClose} />;
 
   const ownAccount = hasRole(operator, ["institution_admin"]) && operator.institutionId === account.institutionId;
   const mayFreeze = ownAccount || hasRole(operator, ["supervisor"]);
+  const mayReadStatement = ownAccount || hasRole(operator, ["supervisor", "compliance_officer"]);
+  const balance = BigInt(account.chainBalance);
+  const mayOrder = hasRole(operator, ["supervisor"]) && balance > 0n && account.tier !== "System";
   const isCustomer = account.tier !== "Institution" && account.tier !== "System";
   const base = `/v1/accounts/${account.address}`;
 
@@ -144,9 +397,23 @@ function AccountDialog({ address, onClose }: { address: string; onClose: () => v
           ]}
         />
       </div>
-      <p className="font-mono text-xs break-all text-ink-3">{account.address}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="font-mono text-xs break-all text-ink-3">{account.address}</p>
+        <div className="flex gap-2">
+          {mayReadStatement && (
+            <Button small onClick={() => setView("statement")}>
+              Statement
+            </Button>
+          )}
+          {mayOrder && (
+            <Button small variant="danger" onClick={() => setView("legal-order")}>
+              Legal order
+            </Button>
+          )}
+        </div>
+      </div>
 
-      {isCustomer && (ownAccount || mayFreeze) && (
+      {isCustomer && (ownAccount || mayFreeze) && account.status !== "Closed" && (
         <div className="flex flex-wrap items-end gap-2 rounded-lg bg-sunken px-4 py-3">
           {ownAccount && account.status === "Active" && (
             <>
@@ -205,6 +472,52 @@ function AccountDialog({ address, onClose }: { address: string; onClose: () => v
         </div>
       )}
 
+      {isCustomer && ownAccount && account.status !== "Closed" && (
+        <div className="space-y-3 rounded-lg bg-sunken px-4 py-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="KYC tier">
+              <Select className="w-40" value={tier} onChange={(event) => setTier(event.target.value)}>
+                <option value="">Move to&hellip;</option>
+                {CUSTOMER_TIERS.filter((item) => item !== account.tier).map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </Select>
+            </Field>
+            <Button
+              disabled={!tier || command.isPending}
+              onClick={() =>
+                command.mutate({ path: `${base}/tier`, done: `Moved to the ${tier} tier`, body: { tier } })
+              }
+            >
+              Change tier
+            </Button>
+            {account.status === "Active" && !closing && (
+              <Button variant="danger" className="ml-auto" onClick={() => setClosing(true)}>
+                Close account
+              </Button>
+            )}
+          </div>
+          {closing && (
+            <div className="rounded-lg border border-critical/40 bg-surface px-4 py-3 text-sm">
+              <p>
+                Closing is final: the account can no longer send or receive.
+                {balance > 0n ? ` Cash out its balance of ${formatTaka(balance)} first.` : " Its balance is zero."}
+              </p>
+              <div className="mt-3 flex justify-end gap-2">
+                <Button onClick={() => setClosing(false)}>Keep it open</Button>
+                <Button
+                  variant="danger"
+                  disabled={balance > 0n || command.isPending}
+                  onClick={() => command.mutate({ path: `${base}/close`, done: "Account closed" })}
+                >
+                  Close for good
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="-mx-5 max-h-72 overflow-y-auto border-t border-line">
         <DataTable
           rowKey={(movement) => `${movement.txHash}-${movement.counterparty}-${movement.amount}`}
@@ -217,7 +530,18 @@ function AccountDialog({ address, onClose }: { address: string; onClose: () => v
                 <span className="whitespace-nowrap text-ink-2">{formatDateTime(movement.blockTime)}</span>
               ),
             },
-            { header: "Direction", cell: (movement) => <Tag>{movement.incoming ? "Received" : "Sent"}</Tag> },
+            {
+              header: "Direction",
+              cell: (movement) =>
+                movement.orderRef ? (
+                  <span className="block">
+                    <Tag>{movement.incoming ? "Order in" : "Order out"}</Tag>
+                    <span className="mt-0.5 block text-xs whitespace-nowrap text-ink-3">{movement.orderRef}</span>
+                  </span>
+                ) : (
+                  <Tag>{movement.incoming ? "Received" : "Sent"}</Tag>
+                ),
+            },
             {
               header: "Counterparty",
               cell: (movement) => <Party label={movement.counterpartyLabel} address={movement.counterparty} />,
@@ -265,7 +589,7 @@ function AccountsTab({ institutions }: { institutions: Institution[] }) {
   return (
     <Card
       title="Accounts"
-      subtitle="Select an account to see its limits and movements."
+      subtitle="Select an account to see its limits, movements and statement."
       flush
       actions={
         <>
@@ -354,7 +678,7 @@ function QrDialog({ merchant, onClose }: { merchant: Merchant; onClose: () => vo
               <Input value={invoiceRef} onChange={(event) => setInvoiceRef(event.target.value)} maxLength={25} />
             </Field>
           </div>
-          <Button variant="primary" onClick={build}>
+          <Button variant="primary" onClick={() => void build()}>
             Generate code
           </Button>
           {error && <p className="text-sm text-critical">{error}</p>}
@@ -389,9 +713,141 @@ function QrDialog({ merchant, onClose }: { merchant: Merchant; onClose: () => vo
   );
 }
 
+function OnboardMerchantDialog({ onClose }: { onClose: () => void }) {
+  const operator = useOperator();
+  const filter = new URLSearchParams({ limit: "200", tier: "Merchant", institution: operator.institutionId ?? "" });
+  const accounts = useApi<Account[]>(`/v1/accounts?${filter.toString()}`);
+  const command = useCommand(onClose);
+  const [merchantId, setMerchantId] = useState("");
+  const [account, setAccount] = useState("");
+  const [name, setName] = useState("");
+  const [city, setCity] = useState("");
+  const [categoryCode, setCategoryCode] = useState(Object.keys(MERCHANT_CATEGORIES)[0] ?? "");
+  const candidates = (accounts.data ?? []).filter((item) => item.status === "Active");
+  const valid =
+    MERCHANT_ID.exec(merchantId) !== null &&
+    account !== "" &&
+    QR_TEXT.exec(name.trim()) !== null &&
+    QR_TEXT.exec(city.trim()) !== null;
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Onboard a merchant"
+      description="The merchant is registered on chain and receives its payments in a Merchant-tier account your institution sponsors. Its name and city print on its Bangla QR code, in Latin letters."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={!valid || command.isPending}
+            onClick={() =>
+              command.mutate({
+                path: "/v1/merchants",
+                done: `${name.trim()} onboarded`,
+                body: {
+                  merchantId,
+                  account,
+                  name: name.trim(),
+                  city: city.trim(),
+                  categoryCode: Number(categoryCode),
+                },
+              })
+            }
+          >
+            Onboard
+          </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Merchant id" hint="Capital letters, digits and hyphens.">
+          <Input
+            value={merchantId}
+            maxLength={31}
+            onChange={(event) => setMerchantId(event.target.value.toUpperCase())}
+          />
+        </Field>
+        <Field label="Category">
+          <Select value={categoryCode} onChange={(event) => setCategoryCode(event.target.value)}>
+            {Object.entries(MERCHANT_CATEGORIES).map(([code, label]) => (
+              <option key={code} value={code}>
+                {label} ({code})
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+      <Field
+        label="Account that receives the payments"
+        hint={accounts.data && candidates.length === 0 ? "Open an active Merchant-tier account first." : undefined}
+      >
+        <Select value={account} onChange={(event) => setAccount(event.target.value)}>
+          <option value="">Select an account</option>
+          {candidates.map((item) => (
+            <option key={item.address} value={item.address}>
+              {accountName(item)} &middot; {item.district ?? "-"}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <div className="grid grid-cols-[1fr_11rem] gap-4">
+        <Field label="Name on the QR code">
+          <Input value={name} maxLength={25} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field label="City">
+          <Input value={city} maxLength={15} onChange={(event) => setCity(event.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+function SuspendMerchantDialog({ merchant, onClose }: { merchant: Merchant; onClose: () => void }) {
+  const command = useCommand(onClose);
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={`Suspend ${merchant.name}`}
+      description="The merchant stops accepting payments until it is reinstated. It can still refund earlier payments."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="danger"
+            disabled={!reason.trim() || command.isPending}
+            onClick={() =>
+              command.mutate({
+                path: `/v1/merchants/${merchant.id}/suspend`,
+                done: `${merchant.name} suspended`,
+                body: { reason: reason.trim() },
+              })
+            }
+          >
+            Suspend
+          </Button>
+        </>
+      }
+    >
+      <Field label="Reason" hint="Kept in the audit trail, for instance a case reference.">
+        <Input value={reason} maxLength={31} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+    </Dialog>
+  );
+}
+
 function MerchantsTab() {
+  const operator = useOperator();
   const merchants = useApi<Merchant[]>("/v1/merchants");
+  const command = useCommand();
   const [qrFor, setQrFor] = useState<Merchant | null>(null);
+  const [suspending, setSuspending] = useState<Merchant | null>(null);
+  const [onboarding, setOnboarding] = useState(false);
+  const acquires = (merchant: Merchant) =>
+    hasRole(operator, ["institution_admin"]) && merchant.acquirerId === operator.institutionId;
 
   const columns: Column<Merchant>[] = [
     {
@@ -415,9 +871,30 @@ function MerchantsTab() {
       header: "",
       align: "right",
       cell: (merchant) => (
-        <Button small onClick={() => setQrFor(merchant)}>
-          QR code
-        </Button>
+        <span className="flex justify-end gap-1.5">
+          {acquires(merchant) &&
+            (merchant.active ? (
+              <Button small variant="danger" onClick={() => setSuspending(merchant)}>
+                Suspend
+              </Button>
+            ) : (
+              <Button
+                small
+                disabled={command.isPending}
+                onClick={() =>
+                  command.mutate({
+                    path: `/v1/merchants/${merchant.id}/reinstate`,
+                    done: `${merchant.name} accepts payments again`,
+                  })
+                }
+              >
+                Reinstate
+              </Button>
+            ))}
+          <Button small onClick={() => setQrFor(merchant)}>
+            QR code
+          </Button>
+        </span>
       ),
     },
   ];
@@ -427,9 +904,18 @@ function MerchantsTab() {
       title="Merchants"
       subtitle="Onboarded by their acquiring institution. The fee follows the merchant category."
       flush
+      actions={
+        <RoleGate roles={["institution_admin"]}>
+          <Button small variant="primary" onClick={() => setOnboarding(true)}>
+            Onboard a merchant
+          </Button>
+        </RoleGate>
+      }
     >
       <DataTable rowKey={(merchant) => merchant.id} rows={merchants.data} columns={columns} />
       {qrFor && <QrDialog merchant={qrFor} onClose={() => setQrFor(null)} />}
+      {suspending && <SuspendMerchantDialog merchant={suspending} onClose={() => setSuspending(null)} />}
+      {onboarding && <OnboardMerchantDialog onClose={() => setOnboarding(false)} />}
     </Card>
   );
 }

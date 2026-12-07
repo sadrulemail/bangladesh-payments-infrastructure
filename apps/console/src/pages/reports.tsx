@@ -113,12 +113,12 @@ export function ReportsPage() {
         description="Settlement positions between institutions, remittance inflows and the trail of every command an operator submitted."
         actions={
           <>
-            <Button onClick={() => save("/v1/reports/remittances?format=csv", "inward-remittances.csv")}>
+            <Button onClick={() => void save("/v1/reports/remittances?format=csv", "inward-remittances.csv")}>
               Remittances (CSV)
             </Button>
             <Button
               onClick={() =>
-                save(
+                void save(
                   `/v1/reports/settlement-positions?format=csv${date ? `&date=${date}` : ""}`,
                   `settlement-positions-${report.data?.date ?? "today"}.csv`,
                 )

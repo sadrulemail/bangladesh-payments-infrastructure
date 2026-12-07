@@ -60,7 +60,7 @@ export function SignInPage() {
       </section>
 
       <section className="flex items-center justify-center px-6 py-10">
-        <form onSubmit={submit} className="w-full max-w-md">
+        <form onSubmit={(event) => void submit(event)} className="w-full max-w-md">
           <h2 className="text-xl font-semibold tracking-tight">Sign in</h2>
           <p className="mt-1 text-sm text-ink-2">Each profile acts with its own role and signing key.</p>
 

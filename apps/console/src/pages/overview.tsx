@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 
 import { ChartCard, ColumnChart, type ColumnPoint, RankedBars } from "../components/charts";
 import { Card, type Column, DataTable, Loading, Money, PageHeader, Stat, StatusBadge, TxHash } from "../components/ui";
-import { compactTaka, formatBusinessDay, formatDateTime, percentage, toTakaNumber } from "../lib/format";
+import { compactTaka, countOf, formatBusinessDay, formatDateTime, percentage, toTakaNumber } from "../lib/format";
 import { useApi } from "../lib/hooks";
 import type { ActivityItem, DailyActivity, Overview } from "../lib/types";
 
@@ -56,6 +56,8 @@ export function OverviewPage() {
     { label: "Batches awaiting approval", count: pending.batches, to: "/disbursements" },
     { label: "Issuance requests", count: pending.issuance, to: "/reserves" },
     { label: "Redemption requests", count: pending.redemptions, to: "/reserves" },
+    { label: "Monitoring alerts", count: pending.alerts, to: "/monitoring" },
+    { label: "Incentives owed", count: pending.incentives, to: "/remittances" },
     { label: "Frozen accounts", count: pending.frozenAccounts, to: "/directory" },
   ];
 
@@ -80,12 +82,12 @@ export function OverviewPage() {
         <Stat
           label="Settled today"
           value={compactTaka(settledToday)}
-          hint={`${movementsToday} movements on ${today ? formatBusinessDay(today.businessDate) : "this business day"}`}
+          hint={`${countOf(movementsToday, "movement")} on ${today ? formatBusinessDay(today.businessDate) : "this business day"}`}
         />
         <Stat
           label="Active wallets"
           value={headline.activeAccounts}
-          hint={`${headline.institutions} institutions · ${headline.merchants} merchants`}
+          hint={`${countOf(headline.institutions, "institution")} · ${countOf(headline.merchants, "merchant")}`}
         />
       </div>
 

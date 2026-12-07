@@ -30,12 +30,13 @@ export const onSessionExpired = (handler: () => void) => {
   onExpired = handler;
 };
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
   const response = await fetch(path, {
     method,
     headers: {
       ...(body === undefined ? {} : { "content-type": "application/json" }),
       ...(session.token ? { authorization: `Bearer ${session.token}` } : {}),
+      ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -55,7 +56,9 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
 
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
-  post: <T = CommandResult>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
+  /** A command sent again with the same idempotency key gets the first answer instead of running twice. */
+  post: <T = CommandResult>(path: string, body?: unknown, idempotencyKey?: string) =>
+    request<T>("POST", path, body ?? {}, idempotencyKey),
 };
 
 export interface CommandResult {

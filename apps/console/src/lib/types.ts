@@ -78,7 +78,17 @@ export interface Overview {
   today: DailyActivity | null;
   series: DailyActivity[];
   corridors: { corridorId: string; currency: string; remittances: number; amount: string }[];
-  pending: { issuance: number; redemptions: number; remittances: number; batches: number; frozenAccounts: number };
+  pending: {
+    issuance: number;
+    redemptions: number;
+    remittances: number;
+    batches: number;
+    frozenAccounts: number;
+    /** Open alerts of transaction monitoring. */
+    alerts: number;
+    /** Paid remittances whose incentive is still owed. */
+    incentives: number;
+  };
   reconciliation: ReconciliationRun | null;
   activity: ActivityItem[];
 }
@@ -120,6 +130,8 @@ export interface AccountDetail extends Account {
     incoming: boolean;
     counterparty: string;
     counterpartyLabel: string | null;
+    /** Reference of the court or supervisory order that moved the funds, if one did. */
+    orderRef: string | null;
   }[];
 }
 
@@ -211,6 +223,27 @@ export interface Remittance {
   createdAt: string;
   settledAt: string | null;
   txHash: string;
+  /** Set when an incentive deferred for a short pool was paid later. */
+  incentiveSettledAt: string | null;
+  incentiveTxHash: string | null;
+}
+
+export interface IncentivesOwed {
+  pool: string;
+  total: string;
+  count: number;
+  remittances: {
+    id: string;
+    corridorId: string;
+    originatorId: string;
+    originatorName: string;
+    beneficiary: string;
+    beneficiaryLabel: string | null;
+    amount: string;
+    incentive: string;
+    settledAt: string;
+    settlementTxHash: string;
+  }[];
 }
 
 export interface Quote {
@@ -354,4 +387,58 @@ export interface DistrictRow {
   district: string;
   remittances: number;
   amount: string;
+}
+
+export interface StatementLine {
+  bookedAt: string;
+  description: string;
+  counterparty: string;
+  counterpartyLabel: string | null;
+  moneyIn: string;
+  moneyOut: string;
+  /** Balance after the movement. */
+  balance: string;
+  txHash: string;
+}
+
+export interface Statement {
+  wallet: string;
+  label: string | null;
+  institutionName: string | null;
+  tier: string;
+  status: string;
+  /** Business days in Dhaka, both included. */
+  from: string;
+  to: string;
+  openingBalance: string;
+  closingBalance: string;
+  totalIn: string;
+  totalOut: string;
+  lines: StatementLine[];
+}
+
+export type MonitoringRule = "CashThreshold" | "PassThrough" | "HighVelocity";
+export type AlertStatus = "Open" | "Cleared" | "Reported";
+
+export interface MonitoringAlert {
+  id: string;
+  rule: MonitoringRule;
+  wallet: string;
+  walletLabel: string | null;
+  tier: string;
+  accountStatus: string;
+  institutionId: string;
+  institutionName: string;
+  businessDate: string;
+  /** The total that crossed the threshold. */
+  amount: string;
+  movements: number;
+  /** Figures behind the alert; amounts in poisha as strings. */
+  details: Record<string, string | number>;
+  lastMovementAt: string;
+  raisedAt: string;
+  status: AlertStatus;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
 }

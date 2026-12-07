@@ -9,8 +9,8 @@ interface SessionState {
   operator: Operator | null;
   /** False until a stored session has been checked. */
   ready: boolean;
-  signIn(username: string, passphrase: string): Promise<void>;
-  signOut(): void;
+  signIn: (username: string, passphrase: string) => Promise<void>;
+  signOut: () => void;
 }
 
 const SessionContext = createContext<SessionState | null>(null);
@@ -30,7 +30,8 @@ export const ROLE_LABELS: Record<OperatorRole, string> = {
 export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [operator, setOperator] = useState<Operator | null>(null);
-  const [ready, setReady] = useState(false);
+  // Without a stored session there is nothing to check.
+  const [ready, setReady] = useState(() => !session.token);
 
   const signOut = useCallback(() => {
     session.token = null;
@@ -43,10 +44,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setOperator(null);
       queryClient.clear();
     });
-    if (!session.token) {
-      setReady(true);
-      return;
-    }
+    if (!session.token) return;
     api
       .get<Operator>("/v1/auth/session")
       .then(setOperator)
