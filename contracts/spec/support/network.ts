@@ -1,4 +1,4 @@
-import type { Contract, Signer } from "ethers";
+import type { BaseContract, ContractRunner, Signer } from "ethers";
 import { ethers } from "hardhat";
 
 export const DAY = 24 * 60 * 60;
@@ -47,8 +47,9 @@ export const rate = (value: number | string) => ethers.parseUnits(String(value),
 
 export const role = (name: string) => ethers.id(name);
 
-/** Binds a contract to another signer. */
-export const as = (contract: Contract, signer: Signer) => contract.connect(signer) as Contract;
+/** Binds a contract to another signer, keeping its typed interface. */
+export const as = <T extends { connect(runner: ContractRunner | null): T }>(contract: T, signer: Signer): T =>
+  contract.connect(signer);
 
 /** Timestamp of the block at the head of the chain. */
 export async function chainTime(): Promise<number> {
@@ -198,11 +199,11 @@ export async function deployNetwork() {
     const fundingRef = ethers.id(`funding:${institution}:${fundingSequence++}`);
     await as(controller, maker).requestIssuance(code(institution), amount, fundingRef);
     await as(controller, checker).approveIssuance(requestId);
-    return requestId as bigint;
+    return requestId;
   }
 
   /** Funds a module with an instruction in one transaction. */
-  function instruct(from: Signer, module: Contract, amount: bigint, instruction: string) {
+  function instruct(from: Signer, module: BaseContract, amount: bigint, instruction: string) {
     return as(token, from)["transferAndCall(address,uint256,bytes)"](module.target, amount, instruction);
   }
 

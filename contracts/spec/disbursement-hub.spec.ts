@@ -1,4 +1,4 @@
-import { loadFixture, time } from "@nomicfoundation/hardhat-network-helpers";
+import { loadFixture, takeSnapshot, time } from "@nomicfoundation/hardhat-network-helpers";
 import { StandardMerkleTree } from "@openzeppelin/merkle-tree";
 import { expect } from "chai";
 import { ethers } from "hardhat";
@@ -228,18 +228,17 @@ describe("DisbursementHub", () => {
       // each attempt either reverts as a whole or pays the worker. The payer never gets the wage back.
       let settled = 0;
       for (let gasLimit = estimate; gasLimit > estimate - 120_000n; gasLimit -= 2_000n) {
-        const snapshot = await ethers.provider.send("evm_snapshot", []);
+        const snapshot = await takeSnapshot();
         const receipt = await as(hub, factory)
           .execute(batchId, payouts, { gasLimit })
           .then((sent) => sent.wait())
           .catch(() => null);
-        await ethers.provider.send("evm_revert", [snapshot]);
+        await snapshot.restore();
         if (!receipt) continue;
 
         settled += 1;
         const failed = receipt.logs.some(
-          (log: { address: string; topics: string[]; data: string }) =>
-            log.address === hub.target && hub.interface.parseLog(log)?.name === "PayoutFailed",
+          (log) => log.address === hub.target && hub.interface.parseLog(log)?.name === "PayoutFailed",
         );
         expect(failed, `payout recorded as failed with a gas limit of ${gasLimit}`).to.equal(false);
       }

@@ -9,11 +9,18 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
-import type { BaseContract, Contract, ContractTransactionResponse } from "ethers";
+import type { BaseContract, ContractTransactionResponse } from "ethers";
 import { ethers, network } from "hardhat";
 
 import reference from "../../network/reference-network.json";
+import {
+  DisbursementHub__factory,
+  ParticipantRegistry__factory,
+  PaymentSwitch__factory,
+  RemittanceGateway__factory,
+  ReserveController__factory,
+  TokenisedTaka__factory,
+} from "../typechain-types";
 
 const HOUR = 60 * 60;
 
@@ -43,7 +50,13 @@ async function confirmed(transaction: Promise<ContractTransactionResponse>) {
   await (await transaction).wait();
 }
 
-const as = (contract: BaseContract, signer: HardhatEthersSigner) => contract.connect(signer) as Contract;
+/** Waits until a contract is deployed and prints its address. */
+async function deployed<T extends BaseContract>(name: string, deployment: Promise<T>): Promise<T> {
+  const contract = await deployment;
+  await contract.waitForDeployment();
+  console.log(`  ${name.padEnd(20)} ${await contract.getAddress()}`);
+  return contract;
+}
 
 async function main() {
   const signers = await ethers.getSigners();
@@ -58,57 +71,66 @@ async function main() {
 
   console.log(`Deploying to ${network.name} as ${governance.address}`);
 
-  const deploy = async (name: string, args: unknown[]) => {
-    const contract = await ethers.deployContract(name, args, governance);
-    await contract.waitForDeployment();
-    console.log(`  ${name.padEnd(20)} ${contract.target}`);
-    return contract;
-  };
-
   const settlementAccount = (id: string) => {
     const institution = reference.institutions.find((item) => item.id === id);
     if (!institution) throw new Error(`Unknown institution ${id}`);
     return signerAt(institution.settlementIndex).address;
   };
 
-  const registry = await deploy("ParticipantRegistry", [governance.address]);
-  const token = await deploy("TokenisedTaka", [governance.address, registry.target]);
-  const controller = await deploy("ReserveController", [
-    governance.address,
-    token.target,
-    registry.target,
-    policy.reserveController.maxStatementAgeHours * HOUR,
-  ]);
-  const paymentSwitch = await deploy("PaymentSwitch", [
-    governance.address,
-    token.target,
-    registry.target,
-    settlementAccount("NETWORK"),
-    policy.paymentSwitch.defaultFeeBps,
-    policy.paymentSwitch.acquirerShareBps,
-  ]);
-  const gateway = await deploy("RemittanceGateway", [
-    governance.address,
-    token.target,
-    registry.target,
-    {
+  const registry = await deployed(
+    "ParticipantRegistry",
+    new ParticipantRegistry__factory(governance).deploy(governance.address),
+  );
+  const token = await deployed(
+    "TokenisedTaka",
+    new TokenisedTaka__factory(governance).deploy(governance.address, registry.target),
+  );
+  const controller = await deployed(
+    "ReserveController",
+    new ReserveController__factory(governance).deploy(
+      governance.address,
+      token.target,
+      registry.target,
+      policy.reserveController.maxStatementAgeHours * HOUR,
+    ),
+  );
+  const paymentSwitch = await deployed(
+    "PaymentSwitch",
+    new PaymentSwitch__factory(governance).deploy(
+      governance.address,
+      token.target,
+      registry.target,
+      settlementAccount("NETWORK"),
+      policy.paymentSwitch.defaultFeeBps,
+      policy.paymentSwitch.acquirerShareBps,
+    ),
+  );
+  const gateway = await deployed(
+    "RemittanceGateway",
+    new RemittanceGateway__factory(governance).deploy(governance.address, token.target, registry.target, {
       incentiveBps: policy.remittanceGateway.incentiveBps,
       rateBandBps: policy.remittanceGateway.rateBandBps,
       rateValidity: policy.remittanceGateway.rateValidityHours * HOUR,
       reviewWindow: policy.remittanceGateway.reviewWindowHours * HOUR,
       screeningThreshold: taka(policy.remittanceGateway.screeningThreshold),
-    },
-  ]);
-  const hub = await deploy("DisbursementHub", [token.target, registry.target]);
+    }),
+  );
+  const hub = await deployed(
+    "DisbursementHub",
+    new DisbursementHub__factory(governance).deploy(token.target, registry.target),
+  );
 
-  const contracts: Record<string, Contract> = { registry, token, controller, paymentSwitch, gateway, hub };
+  /** The contracts that hold roles, by the name the reference network uses for them. */
+  const withRoles = { registry, token, controller, paymentSwitch, gateway };
 
   console.log("Granting roles");
   await confirmed(token.grantRole(ethers.id("MINTER_ROLE"), controller.target));
   for (const officer of reference.officers) {
     for (const grant of officer.chainRoles) {
       const [target, roleName] = grant.split(":");
-      await confirmed(contracts[target].grantRole(ethers.id(roleName), signerAt(officer.keyIndex).address));
+      const contract = Object.entries(withRoles).find(([name]) => name === target)?.[1];
+      if (!contract || !roleName) throw new Error(`Unknown role grant "${grant}"`);
+      await confirmed(contract.grantRole(ethers.id(roleName), signerAt(officer.keyIndex).address));
     }
   }
 
@@ -156,7 +178,7 @@ async function main() {
       await confirmed(gateway.setOriginator(code(corridor.id), code(originator), true));
     }
     await confirmed(
-      as(gateway, signerAt(ratePublisher.keyIndex)).publishRate(code(corridor.id), rate(corridor.referenceRate)),
+      gateway.connect(signerAt(ratePublisher.keyIndex)).publishRate(code(corridor.id), rate(corridor.referenceRate)),
     );
   }
 
@@ -170,7 +192,7 @@ async function main() {
     const holder = signerAt(account.keyIndex).address;
     const identityRef = ethers.solidityPackedKeccak256(["string", "address"], [account.institution, holder]);
     await confirmed(
-      as(registry, adminOf(account.institution)).openAccount(holder, enumIndex(TIERS, account.tier), identityRef),
+      registry.connect(adminOf(account.institution)).openAccount(holder, enumIndex(TIERS, account.tier), identityRef),
     );
   }
 
@@ -179,20 +201,18 @@ async function main() {
     const account = reference.accounts.find((item) => item.keyIndex === merchant.accountIndex);
     if (!account) throw new Error(`Merchant ${merchant.id} has no account`);
     await confirmed(
-      as(paymentSwitch, adminOf(account.institution)).registerMerchant(
-        code(merchant.id),
-        signerAt(merchant.accountIndex).address,
-        merchant.categoryCode,
-      ),
+      paymentSwitch
+        .connect(adminOf(account.institution))
+        .registerMerchant(code(merchant.id), signerAt(merchant.accountIndex).address, merchant.categoryCode),
     );
   }
 
   const { chainId } = await ethers.provider.getNetwork();
-  const deployment = {
-    chainId: Number(chainId),
-    startBlock: startBlock + 1,
-    contracts: Object.fromEntries(Object.entries(contracts).map(([name, contract]) => [name, contract.target])),
-  };
+  const addresses: Record<string, string> = {};
+  for (const [name, contract] of Object.entries({ ...withRoles, hub })) {
+    addresses[name] = await contract.getAddress();
+  }
+  const deployment = { chainId: Number(chainId), startBlock: startBlock + 1, contracts: addresses };
   const directory = path.resolve(__dirname, "../deployments");
   fs.mkdirSync(directory, { recursive: true });
   const file = path.join(directory, `${deployment.chainId}.json`);

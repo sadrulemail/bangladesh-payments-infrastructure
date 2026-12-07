@@ -206,6 +206,15 @@ describe("ParticipantRegistry", () => {
         .withArgs(rahima.address);
     });
 
+    it("keeps the settlement account of an institution open", async () => {
+      const { registry, sanguAdmin, sanguSettlement } = await loadFixture(deployNetwork);
+
+      await expect(as(registry, sanguAdmin).closeAccount(sanguSettlement.address))
+        .to.be.revertedWithCustomError(registry, "InvalidTier")
+        .withArgs(Tier.Institution);
+      expect((await registry.account(sanguSettlement.address)).status).to.equal(AccountStatus.Active);
+    });
+
     it("reports an unknown wallet as ineligible", async () => {
       const { registry, supervisor, outsider } = await loadFixture(deployNetwork);
 

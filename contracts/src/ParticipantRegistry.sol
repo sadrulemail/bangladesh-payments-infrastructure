@@ -126,9 +126,12 @@ contract ParticipantRegistry is AccessControl, IParticipantRegistry {
         _setStatus(holder, record, AccountStatus.Active, bytes32(0));
     }
 
-    /// @notice Closes an account for good. The institution sweeps the balance beforehand.
+    /// @notice Closes a customer account for good. The institution sweeps the balance beforehand.
+    /// @dev Settlement and system accounts stay open while their institution is a member: closing one would
+    ///      stop every cash-in and cash-out of its customers.
     function closeAccount(address holder) external {
         Account storage record = _requireOwnAccount(holder, msg.sender);
+        if (!_isCustomerTier(record.tier)) revert InvalidTier(record.tier);
         if (record.status == AccountStatus.Closed) revert InvalidStatusChange(holder, record.status);
         _setStatus(holder, record, AccountStatus.Closed, bytes32(0));
     }

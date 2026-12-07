@@ -47,6 +47,7 @@ contract TokenisedTaka is ERC20, ERC1363, AccessControl, Pausable, ITokenisedTak
     error TransactionLimitExceeded(address holder, uint256 amount, uint256 limit);
     error DailyLimitExceeded(address holder, uint256 spent, uint256 limit);
     error BalanceCapExceeded(address holder, uint256 balance, uint256 cap);
+    error SettlementModuleAccount(address holder);
 
     constructor(address governance, IParticipantRegistry registry_) ERC20("Tokenised Taka", "tBDT") {
         if (governance == address(0) || address(registry_) == address(0)) revert InvalidAddress();
@@ -77,9 +78,12 @@ contract TokenisedTaka is ERC20, ERC1363, AccessControl, Pausable, ITokenisedTak
     }
 
     /// @notice Moves funds out of an account under a legal order, including a frozen account.
-    /// @dev Limits and the pause switch do not apply. The receiver must still be eligible. An order moves
-    ///      funds that exist: with the zero address on either side it would mint or burn outside the
-    ///      reserve controller, so both ends must be real accounts.
+    /// @dev The sender's limits and the pause switch do not apply, so an order can empty a frozen account
+    ///      at once. The receiver must still be eligible and stay within the balance cap of its tier: an
+    ///      order does not lift the KYC rules of the account it pays. An order moves funds that exist: with
+    ///      the zero address on either side it would mint or burn outside the reserve controller, so both
+    ///      ends must be real accounts. A settlement module is on neither side: it holds funds it owes under
+    ///      instructions, and an order would leave it unable to pay them or holding funds it owes to nobody.
     /// @param orderRef Reference of the court or supervisory order.
     function forceTransfer(
         address from,
@@ -88,7 +92,9 @@ contract TokenisedTaka is ERC20, ERC1363, AccessControl, Pausable, ITokenisedTak
         bytes32 orderRef
     ) external onlyRole(ENFORCEMENT_ROLE) {
         if (from == address(0) || to == address(0)) revert InvalidAddress();
-        registry.policyOf(to);
+        if (registry.account(from).tier == IParticipantRegistry.Tier.System) revert SettlementModuleAccount(from);
+        if (registry.account(to).tier == IParticipantRegistry.Tier.System) revert SettlementModuleAccount(to);
+        _checkReceiverCap(from, to, amount, registry.policyOf(to));
         super._update(from, to, amount);
         emit ForcedTransfer(from, to, amount, orderRef, msg.sender);
     }

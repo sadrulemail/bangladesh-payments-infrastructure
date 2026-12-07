@@ -6,7 +6,7 @@ import type { Address } from "viem";
 import { instructions } from "../src/instructions";
 import { type PayoutEntry, buildPayoutTree } from "../src/payout-tree";
 
-const wallet = (seed: number) => `0x${seed.toString(16).padStart(40, "0")}` as Address;
+const wallet = (seed: number): Address => `0x${seed.toString(16).padStart(40, "0")}`;
 
 const PAYROLL: PayoutEntry[] = [
   { index: 0, account: wallet(1), amount: 1_250_000n },

@@ -160,6 +160,35 @@ describe("TokenisedTaka", () => {
       ).to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount");
     });
 
+    it("keeps a legal order inside the balance cap of the receiver's tier", async () => {
+      const { token, registry, supervisor, factory, rahima } = await loadFixture(deployNetwork);
+      const orderRef = ethers.id("order-2026-120");
+      await as(registry, supervisor).freezeAccount(factory.address, orderRef);
+      const room = LIMITS.basic.maxBalance - (await token.balanceOf(rahima.address));
+
+      await expect(as(token, supervisor).forceTransfer(factory.address, rahima.address, room + 1n, orderRef))
+        .to.be.revertedWithCustomError(token, "BalanceCapExceeded")
+        .withArgs(rahima.address, LIMITS.basic.maxBalance + 1n, LIMITS.basic.maxBalance);
+      await expect(
+        as(token, supervisor).forceTransfer(factory.address, rahima.address, room, orderRef),
+      ).to.changeTokenBalances(token, [factory, rahima], [-room, room]);
+    });
+
+    it("keeps the settlement modules out of a legal order", async () => {
+      const { token, supervisor, gateway, paymentSwitch, karim } = await loadFixture(deployNetwork);
+      const orderRef = ethers.id("order-2026-121");
+      const pool = await token.balanceOf(gateway.target);
+      expect(pool).to.be.greaterThan(0n);
+
+      await expect(as(token, supervisor).forceTransfer(gateway.target, karim.address, taka(1_000), orderRef))
+        .to.be.revertedWithCustomError(token, "SettlementModuleAccount")
+        .withArgs(gateway.target);
+      await expect(as(token, supervisor).forceTransfer(karim.address, paymentSwitch.target, taka(1_000), orderRef))
+        .to.be.revertedWithCustomError(token, "SettlementModuleAccount")
+        .withArgs(paymentSwitch.target);
+      expect(await token.balanceOf(gateway.target)).to.equal(pool);
+    });
+
     it("never creates or destroys supply through a legal order", async () => {
       const { token, supervisor, karim } = await loadFixture(deployNetwork);
       const orderRef = ethers.id("order-2026-119");
