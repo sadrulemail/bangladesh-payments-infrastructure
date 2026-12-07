@@ -57,7 +57,10 @@ Around the contracts:
 - **Settlement API** (`services/api`): follows the chain, projects events into PostgreSQL read models,
   posts every token movement to a double-entry journal, reconciles the books against chain balances and
   the reserve statement, and exposes role-gated endpoints that sign transactions through a custody
-  keystore.
+  keystore. Commands take an `Idempotency-Key`, so a retry never settles twice.
+- **Compliance**: transaction monitoring raises alerts on large cash, pass-through wallets and bursts of
+  payments for compliance to clear or report; account statements in JSON and CSV; legal orders,
+  freezes, tier changes after full KYC, and account closure.
 - **Operations console** (`apps/console`): the screens each role works in, from the compliance queue to
   the reserve desk.
 - **SDK** (`packages/sdk`): contract ABIs, poisha-exact money maths, instruction encoders and a Bangla QR
@@ -127,6 +130,7 @@ incentive comes from a pool the Treasury funds; a short pool never holds back th
 | ![Payroll batch with its payouts](docs/screenshots/disbursement-batch.png) **Disbursements.** A payroll batch: 23 wages paid, one returned because the worker's wallet was frozen.               | ![Bangla QR generator](docs/screenshots/bangla-qr.png) **Bangla QR.** A dynamic merchant code in the EMVCo format, ready to be paid from any wallet on the network. |
 | ![Ledger and reconciliation](docs/screenshots/ledger.png) **Ledger.** Reserve asset against wallet liabilities, the journal and the reconciliation runs.                                         | ![Settlement positions](docs/screenshots/reports.png) **Reports.** Daily positions between institutions and the trail of every command.                             |
 | ![Payments](docs/screenshots/payments.png) **Payments.** Merchant payments and transfers across institutions.                                                                                    | ![Accounts](docs/screenshots/directory-accounts.png) **Directory.** Accounts with tier, status and balance.                                                         |
+| ![Transaction monitoring](docs/screenshots/monitoring.png) **Monitoring.** Alerts from the three rules, cleared or reported by compliance with a note that stays in the audit trail.             | ![Account statement](docs/screenshots/account-statement.png) **Statements.** Each movement in the words of the holder, with the balance after it, as JSON or CSV.   |
 
 Each role sees the same network and can act only where its duties lie. The maker records an issuance and
 cannot approve it; the checker approves and cannot record; an institution administrator acts on its own
@@ -186,27 +190,29 @@ The console is at <http://localhost:5180> and the API reference at <http://127.0
 
 All profiles share the passphrase printed by `pnpm setup` (`OPERATOR_PASSPHRASE` in `.env`).
 
-| Username                                                    | Role                      | Acts on                                                          |
-| ----------------------------------------------------------- | ------------------------- | ---------------------------------------------------------------- |
-| `ops.network`                                               | Network operator          | Reconciliation, audit trail                                      |
-| `supervisor`                                                | Supervisor                | Freezes any account, audit trail                                 |
-| `maker.teesta`                                              | Issuance maker            | Records issuance, publishes reference rates                      |
-| `checker.teesta`                                            | Reserve checker           | Approves issuance, confirms redemption payouts                   |
-| `auditor`                                                   | Reserve auditor           | Publishes reserve statements, reconciles                         |
-| `compliance`                                                | Compliance officer        | Releases or rejects remittances under review                     |
-| `admin.surma`, `admin.halda`, `admin.sangu`, `admin.teesta` | Institution administrator | Own customers: accounts, payments, cash-in and cash-out, batches |
-| `ops.dhow`, `ops.najd`, `ops.selat`, `ops.hudson`           | Exchange house            | Sends remittances on its corridor                                |
-| `treasury`                                                  | Treasury                  | Funds the incentive pool                                         |
+| Username                                                    | Role                      | Acts on                                                                        |
+| ----------------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------ |
+| `ops.network`                                               | Network operator          | Reconciliation, audit trail                                                    |
+| `supervisor`                                                | Supervisor                | Freezes any account, executes legal orders, statements, audit trail            |
+| `maker.teesta`                                              | Issuance maker            | Records issuance, publishes reference rates                                    |
+| `checker.teesta`                                            | Reserve checker           | Approves issuance, confirms redemption payouts                                 |
+| `auditor`                                                   | Reserve auditor           | Publishes reserve statements, reconciles                                       |
+| `compliance`                                                | Compliance officer        | Releases or rejects remittances under review, clears or reports alerts         |
+| `admin.surma`, `admin.halda`, `admin.sangu`, `admin.teesta` | Institution administrator | Own customers: accounts, tiers, statements, merchants, payments, cash, batches |
+| `ops.dhow`, `ops.najd`, `ops.selat`, `ops.hudson`           | Exchange house            | Sends remittances on its corridor                                              |
+| `treasury`                                                  | Treasury                  | Funds the incentive pool, pays the incentives it owes                          |
 
 ### What the reference scenario leaves for you
 
-The scenario plays up to seven business days, about 250 to 290 operations, and ends at the present. The
-current day takes part once it has been open in Dhaka for two hours. It leaves work waiting for a decision,
-so every role has something to do:
+The scenario plays up to seven business days, about 270 to 310 operations, and ends at the present. The
+current day takes part once it has been open in Dhaka for two hours. Along the way a customer opens an
+account, a tea stall joins as a merchant, a customer moves to full KYC, monitoring raises alerts and the
+incentive pool runs short. It leaves work waiting for a decision, so every role has something to do:
 
 | Sign in as       | Then                                                                                                                          |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `compliance`     | Release or reject the USD 8,000 remittance under review.                                                                      |
+| `compliance`     | Release or reject the USD 8,000 remittance under review; clear or report the two open monitoring alerts.                      |
+| `treasury`       | Fund the incentive pool and pay the incentives it still owes, oldest first.                                                   |
 | `admin.halda`    | Open the allowance batch, approve it and execute its 12 payouts.                                                              |
 | `checker.teesta` | Approve the pending issuance for Halda Bank; confirm the redemption of Sangu Pay.                                             |
 | `admin.surma`    | Pay a merchant from a customer wallet. Try ৳30,000 from a basic wallet: the token refuses it with `TransactionLimitExceeded`. |
@@ -227,19 +233,25 @@ pnpm typecheck
 pnpm format:check
 ```
 
-- **91 contract specifications** cover every contract: roles, limits, maker-checker, rate bands,
-  Merkle proofs, refunds and failure paths. A separate suite checks conservation of value across all
-  modules: the whole supply sits in known accounts, stays within the reserve, and every module holds
-  exactly what it owes.
+```bash
+pnpm lint
+```
+
+- **94 contract specifications** cover every contract: roles, limits, maker-checker, rate bands,
+  Merkle proofs, refunds, legal orders and failure paths. A separate suite checks conservation of value
+  across all modules: the whole supply sits in known accounts, stays within the reserve, and every
+  module holds exactly what it owes. The specifications use typed contract bindings (TypeChain).
 - **24 SDK specifications** cover poisha-exact money maths, reference packing, the Bangla QR codec
   including its checksum, and the payout Merkle tree.
-- **24 API specifications** cover the outcome of a reconciliation run (balanced, mismatch, reserve
-  shortfall), the parsing of amounts, rates and references, passphrase hashing, the sign-in throttle
-  and CSV exports.
+- **57 API specifications** cover the outcome of a reconciliation run (balanced, mismatch, reserve
+  shortfall), the monitoring rules at and around each threshold, statement lines and running balances,
+  idempotency keys, the readiness probe, the parsing of amounts, rates and references, passphrase
+  hashing, the sign-in throttle and CSV exports.
 - **The reference scenario** runs the full stack and ends with a three-way reconciliation
   (ledger, chain balances, reserve) that must come out balanced.
-- TypeScript is strict in every package, and the database refuses a journal entry whose debits and
-  credits differ.
+- TypeScript is strict in every package and ESLint applies type-aware rules, among them floating
+  promises and exhaustive switches. The database refuses a journal entry whose debits and credits
+  differ.
 
 ## Design decisions
 
@@ -272,7 +284,8 @@ What a production deployment adds:
 - ISO 20022 gateways to the National Payment Switch, BEFTN and BD-RTGS for funding and redemption.
 - Per-institution data partitioning in the API, so each member reads only its own customers.
 - An external audit of the contracts and a penetration review of the service.
-- Sanctions and transaction-monitoring integrations feeding the compliance queue.
+- Sanctions screening and a full transaction-monitoring system feeding the compliance queue, in place
+  of the three built-in rules.
 
 ## Repository layout
 
@@ -287,6 +300,8 @@ network/            Reference network: institutions, corridors, accounts, policy
 docs/               Architecture, contract reference, operations guide, diagrams, screenshots
 scripts/            Environment setup, diagram rendering, screenshot capture
 ```
+
+Changes by version are in the [changelog](CHANGELOG.md).
 
 ## Licence
 

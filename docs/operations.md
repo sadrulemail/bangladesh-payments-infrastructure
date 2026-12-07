@@ -26,6 +26,7 @@ untouched.
 | `OPERATOR_PASSPHRASE`                                | Seed script    | Passphrase of the operators the seed creates                                                    |
 | `OPERATOR_DIRECTORY`                                 | API            | `enabled` lets the sign-in page list profiles; keep it `disabled` outside a private environment |
 | `CONFIRMATIONS`                                      | API            | Blocks the indexer stays behind the head; zero with immediate finality                          |
+| `READINESS_MAX_LAG_BLOCKS`                           | API            | `/health/ready` answers 503 while the read models are more blocks than this behind (20)         |
 | `RECONCILIATION_MINUTES`                             | API            | Interval of the scheduled reconciliation                                                        |
 
 Nothing secret is stored in the repository. `.env` and `contracts/deployments/` are ignored by git.
@@ -40,12 +41,23 @@ Nothing secret is stored in the repository. `.env` and `contracts/deployments/` 
 | 4    | `pnpm chain`        | Local EVM node on port 8645 (keep it running)                                  |
 | 5    | `pnpm deploy:local` | Contracts and the reference network; writes `contracts/deployments/31337.json` |
 | 6    | `pnpm seed`         | Schema, operators, custody key map, display profiles                           |
-| 7    | `pnpm api`          | API on port 4100, indexer and scheduled reconciliation                         |
+| 7    | `pnpm api`          | API on port 4100, indexer, scheduled reconciliation and monitoring             |
 | 8    | `pnpm scenario`     | A business week of activity, played through the API                            |
 | 9    | `pnpm console`      | Console on port 5180                                                           |
 
 The API applies pending migrations when it starts. Migrations are plain SQL files in
 `services/api/src/db/migrations`, applied once, in file-name order.
+
+## Health checks
+
+| Endpoint        | Probe     | Answers                                                                                                                                                                                                |
+| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/health`       | Liveness  | 200 while the process serves HTTP                                                                                                                                                                      |
+| `/health/ready` | Readiness | 200 when the database and the node answer and the read models are within `READINESS_MAX_LAG_BLOCKS`; 503 otherwise. The body names `database`, `chain`, `headBlock`, `indexedBlock` and `blocksBehind` |
+
+An instance that falls behind still settles the commands it receives; only its reads would be stale, so
+a load balancer stops sending it traffic until the indexer has caught up. Each dependency has two
+seconds to answer, so a hanging node makes the instance unready instead of stalling the probe.
 
 ## Reset
 
@@ -70,13 +82,16 @@ replays the chain from the deployment block.
 TRUNCATE indexer_cursor, chain_events, token_transfers, payments, refunds, remittances,
          reference_rates, corridor_originators, corridors, gateway_policy, reserve_statements,
          issuance_requests, redemption_requests, disbursement_payouts, disbursement_batches,
-         merchants, category_fees, fee_schedule, tier_limits, accounts, institutions,
+         merchants, category_fees, fee_schedule, tier_limits, accounts, institutions, legal_orders,
          journal_lines, journal_entries, reconciliation_runs CASCADE;
 DELETE FROM ledger_accounts WHERE wallet IS NOT NULL;
+UPDATE monitoring_cursor SET last_transfer_id = 0;
 ```
 
-`operators`, `custody_keys`, `account_profiles`, `merchant_profiles`, `disbursement_payout_lists` and
-`audit_log` are kept.
+`operators`, `custody_keys`, `account_profiles`, `merchant_profiles`, `disbursement_payout_lists`,
+`audit_log`, `idempotency_keys` and `monitoring_alerts` are kept. Monitoring looks at the replayed
+movements again: an open alert is brought up to date, and an alert compliance has reviewed stays as it
+was decided.
 
 ## When reconciliation reports a mismatch
 
@@ -98,6 +113,21 @@ the configured age.
    and closes the gap.
 2. Otherwise the auditor publishes a current statement, and the next run shows whether the reserve
    covers the supply again.
+
+## When monitoring raises an alert
+
+Alerts wait under **Monitoring** for the compliance officer; the overview counts the open ones.
+
+1. Open the wallet's statement for the business day of the alert and look at the movements behind it.
+2. A cash threshold alert is reported: note the reference of the cash transaction report filed with the
+   BFIU.
+3. A pass-through or high-velocity alert is cleared when the activity is explained (a family remittance
+   shared with relatives, a shop paying its suppliers), with a note that says how. Otherwise it is
+   reported, with the reference of the suspicious transaction report and the grounds.
+4. To stop the funds while the case is open, an administrator of the sponsoring institution or the
+   supervisor freezes the account. Funds leave a frozen account only under a legal order.
+
+A decision cannot be changed afterwards, and it is written to the audit trail with the note.
 
 ## Extending the reference network
 
@@ -126,6 +156,7 @@ The contracts need nothing from the local node. A Hyperledger Besu network with 
 | ----------------------------------------- | ---------------------------------------------------------- |
 | `pnpm spec`                               | Contract, SDK and API specifications                       |
 | `pnpm typecheck`                          | Strict TypeScript across all packages                      |
+| `pnpm lint`                               | ESLint with type-aware rules, React hooks rules included   |
 | `pnpm format` / `pnpm format:check`       | Prettier for TypeScript, JSON and Solidity                 |
 | `pnpm --filter @takarail/contracts build` | Compiles the contracts and regenerates the ABIs in the SDK |
 | `pnpm screens`                            | Captures the console screenshots into `docs/screenshots`   |

@@ -24,7 +24,7 @@ lists every role, function and error; the [operations guide](operations.md) cove
 | Reserve auditor                             | Auditor role                                                    | Publishes reserve statements                                                    |
 | Commercial banks, mobile financial services | Institutions with an administrator key and a settlement account | Sponsor accounts, acquire merchants, approve batches                            |
 | Exchange houses abroad                      | Institutions authorised per corridor                            | Originate remittances                                                           |
-| Treasury                                    | Institution                                                     | Funds the incentive pool                                                        |
+| Treasury                                    | Institution                                                     | Funds the incentive pool, pays incentives the pool deferred                     |
 | Customers, merchants, employers             | Accounts sponsored by an institution                            | Pay, receive, run payroll                                                       |
 
 ## On-chain model
@@ -104,7 +104,9 @@ reference rate published by the settlement bank's treasury desk. The gateway req
 Amounts at or below the screening threshold pay out in the same transaction. Larger amounts wait for a
 compliance decision: release, reject with a reason code, or reclaim by the originator after the review
 window. The incentive (2.5% in the reference policy) is paid from a pool funded by the Treasury. If
-the pool is short the principal is still paid and the incentive is settled later.
+the pool is short the principal is still paid and the incentive is owed. Once the pool is funded again,
+the Treasury settles what is owed one remittance at a time (`settleIncentive`); the API lists the
+incentives owed, oldest first, with the pool that can pay them.
 
 ### Bulk payouts
 
@@ -163,6 +165,32 @@ A run that fails the first or the second check is a **Mismatch** and lists the w
 run whose books agree with the chain but whose supply is above the statement is a **Shortfall**.
 Otherwise it is **Balanced**. Runs happen on a schedule and on request, and every run is kept.
 
+### Transaction monitoring
+
+Every ten seconds the service looks at the movements the indexer has added. Each customer wallet they
+touch is evaluated over its whole business day in Dhaka against three rules:
+
+| Rule           | Raises an alert when                                                                                           | Closed by compliance as                   |
+| -------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Cash threshold | ৳10 lakh or more is paid in, or taken out, in cash during the day                                              | Reported: a cash transaction report (CTR) |
+| Pass-through   | A Basic or Full wallet receives ৳1 lakh or more from other parties and sends 90% or more of it on the same day | Cleared, or reported as suspicious (STR)  |
+| High velocity  | A Basic wallet makes ten or more payments in the day                                                           | Cleared, or reported as suspicious (STR)  |
+
+Cash is a movement to or from the settlement account of an institution; the pass-through rule leaves it
+out, because taking a remittance out in cash is ordinary. An alert is keyed by rule, wallet and day, so
+a later movement updates the open alert instead of raising a second one. A compliance officer closes it
+with a note of 5 to 500 characters, and a closed alert is never changed again. The thresholds follow
+Bangladeshi reporting practice; a production deployment feeds the same queue from a full monitoring
+system and sanctions screening.
+
+### Account statements
+
+A statement lists the movements of one wallet over up to a year, each in the words of the holder, such
+as "Payment to Rupsha Tea House", "Remittance 12 from Dhow Exchange House, Dubai" or "Cash-in at Sangu
+Pay", with money in, money out and the balance after each line. The opening balance and the movements
+are read from one snapshot, so they always add up to the closing balance. It is available as JSON and
+as CSV, to the sponsoring institution, the supervisor and compliance.
+
 ### Custody
 
 Institutions in Bangladesh hold wallets for their customers, so the API signs on their behalf. Keys
@@ -178,6 +206,11 @@ replaces it with an HSM or a KMS without touching the rest of the service.
 - Amounts are `bigint` in the service and decimal strings of poisha on the wire.
 - Every command is simulated before it is sent. A revert surfaces as HTTP 422 with the contract's own
   error name, for instance `DailyLimitExceeded` or `ReserveExceeded`.
+- A command may carry an `Idempotency-Key` header. A repeat with the same key, after a dropped
+  connection for instance, receives the first answer with `idempotent-replayed: true` instead of a
+  second transaction. A repeat while the first is still running gets 409, and the same key with another
+  method, path or body gets 422. A refused command settled nothing, so its key is released for the
+  corrected command. Keys belong to the operator and are kept for 24 hours.
 - Every command is written to the audit log with the operator, the signer and the outcome, whether
   the network accepted it or not. A command the network accepted is recorded as accepted at once. If
   the read models take longer than usual to reach its block, the answer says so (`indexed: false`)
@@ -196,11 +229,14 @@ replaces it with an HSM or a KMS without touching the rest of the service.
 | Money movement  | `token_transfers`, `payments`, `refunds`, `remittances`, `corridors`, `reference_rates`, `disbursement_batches`, `disbursement_payouts` | Events                 |
 | Reserve         | `reserve_statements`, `issuance_requests`, `redemption_requests`                                                                        | Events                 |
 | Ledger          | `ledger_accounts`, `journal_entries`, `journal_lines`, `reconciliation_runs`                                                            | Events and chain reads |
-| Operations      | `operators`, `custody_keys`, `account_profiles`, `merchant_profiles`, `disbursement_payout_lists`, `audit_log`                          | The service itself     |
+| Compliance      | `legal_orders`                                                                                                                          | Events                 |
+| Operations      | `operators`, `custody_keys`, `account_profiles`, `merchant_profiles`, `disbursement_payout_lists`, `audit_log`, `idempotency_keys`      | The service itself     |
+| Monitoring      | `monitoring_alerts`, `monitoring_cursor`                                                                                                | Movements and reviews  |
 | Reporting views | `ledger_balances`, `settlement_flows`, `settlement_positions`, `daily_activity`                                                         | Derived                |
 
-Tables in the first five groups can be truncated and rebuilt by replaying the chain. The operations
-group is the only state the service owns.
+Tables in the first six groups can be truncated and rebuilt by replaying the chain. The operations
+group and the reviews of monitoring alerts are the state the service owns; no foreign key ties them to
+the read models, so a rebuild keeps them.
 
 ## Privacy
 
@@ -220,8 +256,10 @@ group is the only state the service owns.
   tokens. The token does not call receivers on a plain transfer, so module payouts cannot re-enter.
 - **Supply control.** Only the reserve controller can mint or burn.
 - **Enforcement.** A forced transfer needs the enforcement role and a legal order reference, bypasses
-  limits and the pause, and still requires an eligible receiver. Neither end can be the zero address,
-  so an order moves funds that exist and never mints or burns.
+  the sender's limits and the pause, and still requires an eligible receiver that stays within the
+  balance cap of its tier. Neither end can be the zero address, so an order moves funds that exist and
+  never mints or burns, and neither end can be a settlement module, so a module always holds exactly
+  what it owes.
 - **Funds in modules.** A settlement module takes funds only together with an instruction. The payment
   switch refuses a person transfer to a system account, so no module holds funds it owes to nobody.
 - **Bounded parameters.** Fees are capped at 3%, the incentive at 10%, and policy changes emit events.

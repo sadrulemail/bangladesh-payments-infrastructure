@@ -38,7 +38,7 @@ scaled by 1,000,000. Short codes and references are ASCII packed into `bytes32`.
 | `openAccount(holder, tier, identityRef)`                                 | Institution administrator              | Opens a customer account (Basic, Full, Merchant or Corporate)                        |
 | `changeTier(holder, newTier)`                                            | Sponsoring administrator               | Moves a customer to another tier                                                     |
 | `freezeAccount(holder, reason)` / `unfreezeAccount(holder)`              | Sponsoring administrator or supervisor | Blocks or restores an account in both directions                                     |
-| `closeAccount(holder)`                                                   | Sponsoring administrator               | Closes an account for good                                                           |
+| `closeAccount(holder)`                                                   | Sponsoring administrator               | Closes a customer account for good                                                   |
 | `setTierLimits(tier, limits)`                                            | Policy                                 | Sets per-transaction, daily and balance limits; zero switches a limit off            |
 | `policyOf(holder)`                                                       | Anyone (view)                          | Returns the limits of the account; reverts unless account and institution are active |
 
@@ -46,7 +46,11 @@ scaled by 1,000,000. Short codes and references are ASCII packed into `bytes32`.
 
 - An administrator key belongs to exactly one institution.
 - A wallet has at most one account, and a closed account cannot be reopened.
-- Only the network can assign the Institution and System tiers.
+- Only the network can assign the Institution and System tiers, and an account in either tier can be
+  neither re-tiered nor closed (`InvalidTier`): closing a settlement account would stop every cash-in
+  and cash-out of the institution's customers.
+- The registry cannot see balances. The API refuses to close an account that still holds funds, since
+  a closed account can neither send nor receive.
 
 ## TokenisedTaka
 
@@ -67,9 +71,13 @@ scaled by 1,000,000. Short codes and references are ASCII packed into `bytes32`.
 4. The receiver's balance after the movement must stay within the cap of its tier.
 
 `forceTransfer(from, to, amount, orderRef)` skips steps 1 and 3 and the sender's eligibility, so funds
-can leave a frozen account, but the receiver must still be eligible. Neither end may be the zero
-address (`InvalidAddress`): an order moves funds that exist and never mints or burns. It emits
-`ForcedTransfer` with the order reference.
+can leave a frozen account at once. Steps 2 and 4 still apply to the receiver: it must be eligible and
+stay within the balance cap of its tier (`BalanceCapExceeded`), because an order does not lift the KYC
+rules of the account it pays. Neither end may be the zero address (`InvalidAddress`): an order moves
+funds that exist and never mints or burns. Neither end may be a settlement module
+(`SettlementModuleAccount`): a module holds funds it owes under instructions, and an order would leave
+it unable to pay them or holding funds it owes to nobody. It emits `ForcedTransfer` with the order
+reference.
 
 `transferAndCall(to, amount, data)` is the ERC-1363 entry used to fund a module with an instruction.
 It reverts when the receiver does not implement the ERC-1363 receiver interface.

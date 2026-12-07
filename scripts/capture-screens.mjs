@@ -4,6 +4,7 @@
  *
  *   pnpm screens
  */
+/* global document -- read inside page callbacks, which Playwright runs in the browser */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,25 +63,43 @@ async function open(route, username) {
   return page;
 }
 
-async function save(page, name, options = {}) {
+/** Saves the page; `tall` grows the window to the whole page first, so the sidebar runs to the bottom. */
+async function save(page, name, { tall = false } = {}) {
+  if (tall) {
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    await page.setViewportSize({ width: VIEWPORT.width, height: Math.max(height, VIEWPORT.height) });
+  }
   await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(output, `${name}.png`), ...options });
+  await page.screenshot({ path: path.join(output, `${name}.png`) });
   console.log(`docs/screenshots/${name}.png`);
   await page.context().close();
 }
 
 await save(await open("/"), "sign-in");
-await save(await open("/", "supervisor"), "overview", { fullPage: true });
+await save(await open("/", "supervisor"), "overview", { tall: true });
 await save(await open("/payments", "admin.surma"), "payments");
 await save(await open("/remittances", "compliance"), "remittances");
-await save(await open("/reserves", "checker.teesta"), "reserves", { fullPage: true });
+await save(await open("/reserves", "checker.teesta"), "reserves", { tall: true });
 await save(await open("/ledger", "auditor"), "ledger");
 await save(await open("/reports", "supervisor"), "reports");
+
+const monitoring = await open("/monitoring", "compliance");
+await monitoring.getByRole("button", { name: "All", exact: true }).click();
+await monitoring.waitForSelector("tbody tr");
+await save(monitoring, "monitoring");
 
 const accounts = await open("/directory", "admin.sangu");
 await accounts.getByRole("button", { name: "Accounts", exact: true }).click();
 await accounts.waitForSelector("tbody tr");
 await save(accounts, "directory-accounts");
+
+const statement = await open("/directory", "admin.sangu");
+await statement.getByRole("button", { name: "Accounts", exact: true }).click();
+await statement.getByPlaceholder("Search name or wallet").fill("Rashed");
+await statement.locator("tbody tr", { hasText: "Rashed Khan" }).first().click();
+await statement.getByRole("dialog").getByRole("button", { name: "Statement" }).click();
+await statement.waitForSelector("[role=dialog] tbody tr");
+await save(statement, "account-statement");
 
 const payroll = await open("/disbursements", "admin.surma");
 await payroll.getByText("PAYROLL-", { exact: false }).first().click();
@@ -93,7 +112,9 @@ await merchants.getByRole("button", { name: "QR code" }).first().click();
 await merchants.getByPlaceholder("Static code").fill("2450.00");
 await merchants.locator("[role=dialog] input").nth(1).fill("INV-2026-000451");
 await merchants.getByRole("button", { name: "Generate code" }).click();
-await merchants.waitForSelector("[role=dialog] .qr svg");
+// The console draws the code as an image, so wait for the image to load.
+await merchants.waitForSelector("[role=dialog] .qr img");
+await merchants.waitForFunction(() => document.querySelector("[role=dialog] .qr img")?.complete);
 await save(merchants, "bangla-qr");
 
 await browser.close();
