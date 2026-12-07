@@ -181,7 +181,9 @@ export class Indexer {
       return undefined;
     }
     try {
-      const decoded = decodeEventLog({ abi: abis[contract] as Abi, data: log.data, topics: log.topics });
+      // Decoded against the plain Abi type: one generic decoder for every contract, not a union per event.
+      const abi: Abi = abis[contract];
+      const decoded = decodeEventLog({ abi, data: log.data, topics: log.topics });
       if (!decoded.eventName) return undefined;
       return {
         contract,

@@ -61,4 +61,11 @@ export const pagination = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
-export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected a date as YYYY-MM-DD");
+/** A calendar date as YYYY-MM-DD. A day the calendar does not have, such as 2026-02-30, is refused. */
+export const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected a date as YYYY-MM-DD")
+  .refine((value) => {
+    const day = new Date(`${value}T00:00:00Z`);
+    return day.getUTCFullYear() >= 1 && day.toISOString().slice(0, 10) === value;
+  }, "No such date");

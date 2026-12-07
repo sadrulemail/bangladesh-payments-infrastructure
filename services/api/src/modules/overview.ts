@@ -116,7 +116,10 @@ export function overviewRoutes(app: FastifyInstance): void {
                   (SELECT COUNT(*) FROM redemption_requests WHERE status = 'Pending')::int            AS redemptions,
                   (SELECT COUNT(*) FROM remittances WHERE status = 'UnderReview')::int                AS remittances,
                   (SELECT COUNT(*) FROM disbursement_batches WHERE status = 'AwaitingApproval')::int  AS batches,
-                  (SELECT COUNT(*) FROM accounts WHERE status = 'Frozen')::int                        AS frozen_accounts`,
+                  (SELECT COUNT(*) FROM accounts WHERE status = 'Frozen')::int                        AS frozen_accounts,
+                  (SELECT COUNT(*) FROM monitoring_alerts WHERE status = 'Open')::int                 AS alerts,
+                  (SELECT COUNT(*) FROM remittances
+                    WHERE status = 'Paid' AND NOT incentive_paid AND incentive > 0)::int              AS incentives`,
         ),
         queryOne(pool, "SELECT * FROM reconciliation_runs ORDER BY id DESC LIMIT 1"),
         query(pool, `SELECT * FROM (${ACTIVITY_FEED}) feed WHERE at IS NOT NULL ORDER BY at DESC LIMIT 14`),

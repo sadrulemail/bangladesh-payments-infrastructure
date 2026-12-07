@@ -8,6 +8,8 @@ import {
   encodeMerchantQr,
   enumValue,
   formatDecimal,
+  formatTaka,
+  toCode,
   toReference,
 } from "@takarail/sdk";
 import type { FastifyInstance } from "fastify";
@@ -16,12 +18,14 @@ import { type Address, keccak256, stringToHex } from "viem";
 import { z } from "zod";
 
 import { type Operator, allocateWallet, settlementSignerOf, signerOfOperator, signerOfWallet } from "../chain/custody";
-import { contracts, publicClient } from "../chain/network";
+import { contractNameOf, contracts, publicClient } from "../chain/network";
 import { pool, query, queryOne, transaction } from "../db/pool";
 import { execute } from "../http/commands";
 import { route } from "../http/route";
-import { addressParams, pagination, reference, shortCode, takaAmount } from "../http/schemas";
-import { badRequest, forbidden, notFound } from "../lib/errors";
+import { address, addressParams, isoDate, pagination, reference, shortCode, takaAmount } from "../http/schemas";
+import { type StatementMovement, addDays, buildStatement } from "../ledger/statement";
+import { sendCsv } from "../lib/csv";
+import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
 
 interface AccountRow {
   address: string;
@@ -56,6 +60,120 @@ function requireControl(operator: Operator, account: AccountRow): void {
     throw forbidden("This account is sponsored by another institution");
   }
 }
+
+/** Only the sponsoring institution changes the tier of an account or closes it, as the registry requires. */
+function requireOwn(operator: Operator, account: AccountRow): void {
+  if (operator.institutionId !== account.institutionId) {
+    throw forbidden("This account is sponsored by another institution");
+  }
+}
+
+/** Settlement and system accounts keep their tier and stay open while their institution is a member. */
+function requireCustomer(account: AccountRow): void {
+  if (!(CUSTOMER_TIERS as readonly string[]).includes(account.tier)) {
+    throw conflict(`The ${account.tier} account of an institution keeps its tier and stays open`);
+  }
+  if (account.status === "Closed") throw conflict("This account is closed");
+}
+
+/** A merchant whose payments `wallet` receives, the active ones first. */
+async function merchantPaidInto(wallet: string): Promise<{ id: string; active: boolean } | undefined> {
+  return queryOne(pool, "SELECT id, active FROM merchants WHERE account = $1 ORDER BY active DESC, id LIMIT 1", [
+    wallet,
+  ]);
+}
+
+/** A statement covers the last 30 days unless a period is given, and a year at most. */
+const STATEMENT_DEFAULT_DAYS = 30;
+const STATEMENT_MAX_DAYS = 366;
+
+/** Balance of `$1` at midnight in Dhaka at the start of `$2`. */
+const OPENING_BALANCE = `
+  SELECT COALESCE(SUM(CASE WHEN to_address = $1 THEN amount ELSE -amount END), 0)::bigint AS balance
+    FROM token_transfers
+   WHERE (from_address = $1 OR to_address = $1)
+     AND from_address <> to_address
+     AND block_time < ($2::date)::timestamp AT TIME ZONE 'Asia/Dhaka'`;
+
+/**
+ * Movements of `$1` from `$2` to `$3`, both days included, with what the read models know about the
+ * transaction behind each one. Every lookup is limited to one row, so a movement is never listed twice.
+ */
+const STATEMENT_MOVEMENTS = `
+  WITH movements AS (
+    SELECT t.block_number, t.log_index, t.block_time, t.tx_hash, t.amount, (t.to_address = $1) AS incoming,
+           CASE WHEN t.to_address = $1 THEN t.from_address ELSE t.to_address END AS counterparty
+      FROM token_transfers t
+     WHERE (t.from_address = $1 OR t.to_address = $1)
+       AND t.from_address <> t.to_address
+       AND t.block_time >= ($2::date)::timestamp AT TIME ZONE 'Asia/Dhaka'
+       AND t.block_time < ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Dhaka'
+  )
+  SELECT m.block_time AS booked_at, m.tx_hash, m.amount, m.incoming, m.counterparty,
+         cp.label AS counterparty_label, ci.name AS counterparty_institution, lo.order_ref,
+         pay.id AS payment_id, pay.kind AS payment_kind, pay.merchant_name, pay.payer_label, pay.payee_label,
+         rf.payment_id AS refund_of, rm.id AS remittance_id, rm.originator_name, inc.id AS incentive_of,
+         bt.batch_ref
+    FROM movements m
+    LEFT JOIN account_profiles cp ON cp.address = m.counterparty
+    LEFT JOIN institutions ci ON ci.settlement_account = m.counterparty
+    LEFT JOIN LATERAL (
+      SELECT l.order_ref FROM legal_orders l
+       WHERE l.tx_hash = m.tx_hash AND l.from_address IN ($1, m.counterparty) AND l.to_address IN ($1, m.counterparty)
+       LIMIT 1
+    ) lo ON true
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.kind, COALESCE(mp.name, p.merchant_id) AS merchant_name,
+             pa.label AS payer_label, pe.label AS payee_label
+        FROM payments p
+        LEFT JOIN merchant_profiles mp ON mp.id = p.merchant_id
+        LEFT JOIN account_profiles pa ON pa.address = p.payer
+        LEFT JOIN account_profiles pe ON pe.address = p.payee
+       WHERE p.tx_hash = m.tx_hash AND $1 IN (p.payer, p.payee)
+       LIMIT 1
+    ) pay ON true
+    LEFT JOIN LATERAL (SELECT r.payment_id FROM refunds r WHERE r.tx_hash = m.tx_hash LIMIT 1) rf ON true
+    LEFT JOIN LATERAL (
+      SELECT r.id, o.name AS originator_name
+        FROM remittances r
+        JOIN institutions o ON o.id = r.originator_id
+       WHERE r.settlement_tx_hash = m.tx_hash AND r.beneficiary = $1
+       LIMIT 1
+    ) rm ON true
+    LEFT JOIN LATERAL (
+      SELECT r.id FROM remittances r WHERE r.incentive_tx_hash = m.tx_hash AND r.beneficiary = $1 LIMIT 1
+    ) inc ON true
+    LEFT JOIN LATERAL (
+      SELECT batch_ref
+        FROM (SELECT b.batch_ref FROM disbursement_batches b WHERE b.tx_hash = m.tx_hash AND b.payer = $1
+              UNION ALL
+              SELECT b.batch_ref
+                FROM disbursement_payouts d
+                JOIN disbursement_batches b ON b.id = d.batch_id
+               WHERE d.tx_hash = m.tx_hash AND d.account = $1) batches
+       LIMIT 1
+    ) bt ON true
+   ORDER BY m.block_number, m.log_index`;
+
+type MovementRow = Omit<StatementMovement, "amount" | "counterpartyModule"> & { amount: string };
+
+const movementOf = (row: MovementRow): StatementMovement => ({
+  ...row,
+  amount: BigInt(row.amount),
+  counterpartyModule: contractNameOf(row.counterparty) ?? null,
+});
+
+/** Amount in taka for a spreadsheet, or an empty cell. */
+const cell = (poisha: bigint) => (poisha === 0n ? "" : formatDecimal(poisha, 2));
+
+/** Merchant names and cities are printed in the Bangla QR payload, which takes ASCII only. */
+const qrText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(2)
+    .max(max)
+    .regex(/^[\x20-\x7e]+$/, "Use printable ASCII characters only");
 
 export function directoryRoutes(app: FastifyInstance): void {
   route(app, {
@@ -136,10 +254,15 @@ export function directoryRoutes(app: FastifyInstance): void {
           `SELECT t.block_time, t.tx_hash, t.amount,
                   (t.to_address = $1) AS incoming,
                   CASE WHEN t.to_address = $1 THEN t.from_address ELSE t.to_address END AS counterparty,
-                  cp.label AS counterparty_label
+                  cp.label AS counterparty_label, lo.order_ref
              FROM token_transfers t
              LEFT JOIN account_profiles cp
                ON cp.address = CASE WHEN t.to_address = $1 THEN t.from_address ELSE t.to_address END
+             LEFT JOIN LATERAL (
+               SELECT l.order_ref FROM legal_orders l
+                WHERE l.tx_hash = t.tx_hash AND l.from_address = t.from_address AND l.to_address = t.to_address
+                LIMIT 1
+             ) lo ON true
             WHERE t.from_address = $1 OR t.to_address = $1
             ORDER BY t.id DESC
             LIMIT 25`,
@@ -147,6 +270,99 @@ export function directoryRoutes(app: FastifyInstance): void {
         ),
       ]);
       return { ...account, chainBalance: balance, spentToday, limits: limits ?? null, movements };
+    },
+  });
+
+  route(app, {
+    method: "GET",
+    url: "/v1/accounts/:address/statement",
+    tag: "Directory",
+    summary: "Statement of an account over a period of up to a year, as JSON or CSV",
+    access: ["institution_admin", "supervisor", "compliance_officer"],
+    params: addressParams,
+    query: z.object({
+      from: isoDate.optional(),
+      to: isoDate.optional(),
+      format: z.enum(["json", "csv"]).default("json"),
+    }),
+    handler: async ({ params, query: input, operator, reply }) => {
+      const account = await requireAccount(params.address);
+      if (operator.role === "institution_admin") requireOwn(operator, account);
+
+      // Without a period, the statement ends on the business day the read models have reached.
+      const today = await queryOne<{ day: string }>(
+        pool,
+        "SELECT dhaka_date(COALESCE((SELECT block_time FROM indexer_cursor WHERE id = 1), now()))::text AS day",
+      );
+      const to = input.to ?? today?.day ?? new Date().toISOString().slice(0, 10);
+      const from = input.from ?? addDays(to, 1 - STATEMENT_DEFAULT_DAYS);
+      if (from > to) throw badRequest("The period starts after it ends");
+      if (addDays(from, STATEMENT_MAX_DAYS) <= to) {
+        throw badRequest(`A statement covers at most ${STATEMENT_MAX_DAYS} days`);
+      }
+
+      // One snapshot, so the opening balance and the movements describe the same moment.
+      const { holder, opening, rows } = await transaction(
+        async (db) => ({
+          holder: await queryOne<{ label: string | null; institutionName: string }>(
+            db,
+            `SELECT p.label, i.name AS institution_name
+               FROM accounts a
+               JOIN institutions i ON i.id = a.institution_id
+               LEFT JOIN account_profiles p ON p.address = a.address
+              WHERE a.address = $1`,
+            [params.address],
+          ),
+          opening: await queryOne<{ balance: string }>(db, OPENING_BALANCE, [params.address, from]),
+          rows: await query<MovementRow>(db, STATEMENT_MOVEMENTS, [params.address, from, to]),
+        }),
+        { snapshot: true },
+      );
+      const statement = buildStatement(BigInt(opening?.balance ?? 0), rows.map(movementOf));
+
+      if (input.format === "csv") {
+        const balanceLine = (bookedAt: string, description: string, balance: bigint) => ({
+          bookedAt,
+          description,
+          counterpartyLabel: "",
+          counterparty: "",
+          moneyIn: "",
+          moneyOut: "",
+          balance: formatDecimal(balance, 2),
+          txHash: "",
+        });
+        const lines = [
+          balanceLine(from, "Opening balance", statement.openingBalance),
+          ...statement.lines.map((line) => ({
+            ...line,
+            counterpartyLabel: line.counterpartyLabel ?? "",
+            moneyIn: cell(line.moneyIn),
+            moneyOut: cell(line.moneyOut),
+            balance: formatDecimal(line.balance, 2),
+          })),
+          balanceLine(to, "Closing balance", statement.closingBalance),
+        ];
+        return sendCsv(reply, `statement-${params.address}-${from}-${to}.csv`, lines, [
+          "bookedAt",
+          "description",
+          "counterpartyLabel",
+          "counterparty",
+          "moneyIn",
+          "moneyOut",
+          "balance",
+          "txHash",
+        ]);
+      }
+      return {
+        wallet: params.address,
+        label: holder?.label ?? null,
+        institutionName: holder?.institutionName ?? null,
+        tier: account.tier,
+        status: account.status,
+        from,
+        to,
+        ...statement,
+      };
     },
   });
 
@@ -252,6 +468,107 @@ export function directoryRoutes(app: FastifyInstance): void {
   }
 
   route(app, {
+    method: "POST",
+    url: "/v1/accounts/:address/tier",
+    tag: "Directory",
+    summary: "Move a customer to another tier, for instance once full KYC is complete",
+    access: ["institution_admin"],
+    params: addressParams,
+    body: z.object({ tier: z.enum(CUSTOMER_TIERS) }),
+    handler: async ({ params, body, operator }) => {
+      const account = await requireAccount(params.address);
+      requireOwn(operator, account);
+      requireCustomer(account);
+      if (account.tier === body.tier) throw conflict(`This account is already in the ${body.tier} tier`);
+      // The payments of a merchant must keep landing in a Merchant-tier account.
+      const merchant = await merchantPaidInto(params.address);
+      if (merchant) throw conflict(`This account receives the payments of merchant ${merchant.id}`);
+
+      return execute(
+        operator,
+        "account.tier",
+        { wallet: params.address, from: account.tier, to: body.tier },
+        signerOfOperator(operator),
+        { ...contracts.registry, functionName: "changeTier", args: [params.address, enumValue(TIERS, body.tier)] },
+      );
+    },
+  });
+
+  route(app, {
+    method: "POST",
+    url: "/v1/accounts/:address/close",
+    tag: "Directory",
+    summary: "Close a customer account once its balance has been paid out",
+    access: ["institution_admin"],
+    params: addressParams,
+    handler: async ({ params, operator }) => {
+      const account = await requireAccount(params.address);
+      requireOwn(operator, account);
+      requireCustomer(account);
+      if (account.status === "Frozen") throw conflict("This account is frozen: lift the freeze before closing it");
+      const merchant = await merchantPaidInto(params.address);
+      if (merchant?.active) {
+        throw conflict(`Suspend merchant ${merchant.id} before closing the account that receives its payments`);
+      }
+      // The registry cannot see balances, so the live balance is checked here. A closed account can neither
+      // send nor receive: funds left in it would need a legal order to come out.
+      const balance = await publicClient.readContract({
+        ...contracts.token,
+        functionName: "balanceOf",
+        args: [params.address],
+      });
+      if (balance > 0n) throw conflict(`Pay out the balance of ${formatTaka(balance)} before closing the account`);
+
+      return execute(operator, "account.close", { wallet: params.address }, signerOfOperator(operator), {
+        ...contracts.registry,
+        functionName: "closeAccount",
+        args: [params.address],
+      });
+    },
+  });
+
+  route(app, {
+    method: "POST",
+    url: "/v1/accounts/:address/legal-order",
+    tag: "Directory",
+    summary: "Move funds out of an account under a court or supervisory order, a frozen account included",
+    access: ["supervisor"],
+    params: addressParams,
+    body: z.object({ to: address, amount: takaAmount, orderRef: reference }),
+    handler: async ({ params, body, operator }) => {
+      const source = await requireAccount(params.address);
+      if (body.to === params.address) throw badRequest("A legal order moves funds to another account");
+      // The network checks that the receiver is active and stays within the balance cap of its tier.
+      const receiver = await requireAccount(body.to);
+      // A settlement module holds funds it owes under instructions; the token refuses it on either side.
+      if (source.tier === "System" || receiver.tier === "System") {
+        throw conflict("A legal order cannot move the funds of a settlement module, in or out");
+      }
+      // The token would refuse it as well; checked here so the supervisor reads the balance, not a token error.
+      const balance = await publicClient.readContract({
+        ...contracts.token,
+        functionName: "balanceOf",
+        args: [params.address],
+      });
+      if (body.amount > balance) {
+        throw conflict(`The account holds ${formatTaka(balance)}, less than the ${formatTaka(body.amount)} ordered`);
+      }
+
+      return execute(
+        operator,
+        "account.legal-order",
+        { wallet: params.address, to: body.to, amount: body.amount, orderRef: body.orderRef },
+        signerOfOperator(operator),
+        {
+          ...contracts.token,
+          functionName: "forceTransfer",
+          args: [params.address, body.to, body.amount, toReference(body.orderRef)],
+        },
+      );
+    },
+  });
+
+  route(app, {
     method: "GET",
     url: "/v1/merchants",
     tag: "Directory",
@@ -282,6 +599,98 @@ export function directoryRoutes(app: FastifyInstance): void {
       }));
     },
   });
+
+  route(app, {
+    method: "POST",
+    url: "/v1/merchants",
+    tag: "Directory",
+    summary: "Onboard a merchant that receives its payments in a Merchant-tier account of the acquirer",
+    access: ["institution_admin"],
+    body: z.object({
+      merchantId: shortCode,
+      account: address,
+      name: qrText(25),
+      city: qrText(15),
+      /** ISO 18245 merchant category code. */
+      categoryCode: z.coerce.number().int().min(1).max(9999),
+    }),
+    handler: async ({ body, operator }) => {
+      const account = await requireAccount(body.account);
+      if (account.institutionId !== operator.institutionId) {
+        throw forbidden("An acquirer onboards merchants on accounts it sponsors");
+      }
+      if (account.tier !== "Merchant") throw conflict("A merchant receives its payments in a Merchant-tier account");
+      if (account.status !== "Active") throw conflict(`This account is ${account.status.toLowerCase()}`);
+      const existing = await queryOne(pool, "SELECT id FROM merchants WHERE id = $1", [body.merchantId]);
+      if (existing) throw conflict(`Merchant ${body.merchantId} is already registered`);
+
+      const result = await execute(
+        operator,
+        "merchant.register",
+        { merchant: body.merchantId, account: body.account, categoryCode: body.categoryCode },
+        signerOfOperator(operator),
+        {
+          ...contracts.paymentSwitch,
+          functionName: "registerMerchant",
+          args: [toCode(body.merchantId), body.account, body.categoryCode],
+        },
+      );
+      // The name and the city are not on chain: they print on the QR code. The merchant is registered by now,
+      // so a profile that cannot be saved is reported here instead of failing the answer.
+      await pool
+        .query(
+          `INSERT INTO merchant_profiles (id, name, city)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, city = EXCLUDED.city`,
+          [body.merchantId, body.name, body.city],
+        )
+        .catch((error: unknown) => console.error(`Could not save the profile of merchant ${body.merchantId}`, error));
+      return { ...result, merchantId: body.merchantId };
+    },
+  });
+
+  for (const action of ["suspend", "reinstate"] as const) {
+    route(app, {
+      method: "POST",
+      url: `/v1/merchants/:id/${action}`,
+      tag: "Directory",
+      summary:
+        action === "suspend"
+          ? "Stop a merchant from accepting payments"
+          : "Let a suspended merchant accept payments again",
+      access: ["institution_admin"],
+      params: z.object({ id: shortCode }),
+      body: z.object({ reason: reference.optional() }),
+      handler: async ({ params, body, operator }) => {
+        const merchant = await queryOne<{ acquirerId: string; active: boolean; accountStatus: string }>(
+          pool,
+          `SELECT m.acquirer_id, m.active, a.status AS account_status
+             FROM merchants m
+             JOIN accounts a ON a.address = m.account
+            WHERE m.id = $1`,
+          [params.id],
+        );
+        if (!merchant) throw notFound(`Merchant ${params.id}`);
+        if (merchant.acquirerId !== operator.institutionId) {
+          throw forbidden("This merchant is acquired by another institution");
+        }
+        const active = action === "reinstate";
+        if (merchant.active === active) {
+          throw conflict(active ? "This merchant already accepts payments" : "This merchant is already suspended");
+        }
+        if (!active && !body.reason) throw badRequest("A reason is required to suspend a merchant");
+        if (active && merchant.accountStatus === "Closed") throw conflict("The account of this merchant is closed");
+
+        return execute(
+          operator,
+          `merchant.${action}`,
+          { merchant: params.id, reason: body.reason },
+          signerOfOperator(operator),
+          { ...contracts.paymentSwitch, functionName: "setMerchantActive", args: [toCode(params.id), active] },
+        );
+      },
+    });
+  }
 
   route(app, {
     method: "POST",

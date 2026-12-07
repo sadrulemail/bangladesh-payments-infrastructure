@@ -20,6 +20,8 @@ const schema = z.object({
   /** Blocks to stay behind the head. Zero on a network with immediate finality such as QBFT. */
   CONFIRMATIONS: z.coerce.number().int().min(0).default(0),
   INDEXER_POLL_MS: z.coerce.number().int().positive().default(750),
+  /** `/health/ready` answers 503 while the read models are more blocks than this behind the chain. */
+  READINESS_MAX_LAG_BLOCKS: z.coerce.number().int().min(0).default(20),
   /** Fee per unit of gas in wei. Zero on a permissioned network that charges no gas. */
   GAS_PRICE_WEI: z.coerce.bigint().min(0n).default(0n),
   DEPLOYMENT_FILE: z.string().optional(),
@@ -50,6 +52,7 @@ export const config = {
     id: env.CHAIN_ID,
     confirmations: env.CONFIRMATIONS,
     pollMs: env.INDEXER_POLL_MS,
+    readinessMaxLagBlocks: env.READINESS_MAX_LAG_BLOCKS,
     gasPriceWei: env.GAS_PRICE_WEI,
     deploymentFile:
       env.DEPLOYMENT_FILE ?? path.join(repositoryRoot, "contracts", "deployments", `${env.CHAIN_ID}.json`),

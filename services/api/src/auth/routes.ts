@@ -68,7 +68,7 @@ export function authRoutes(app: FastifyInstance): void {
     tag: "Session",
     summary: "Operator of the current session",
     access: "operator",
-    handler: async ({ operator }) => operator,
+    handler: ({ operator }) => Promise.resolve(operator),
   });
 
   route(app, {

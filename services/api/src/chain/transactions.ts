@@ -72,7 +72,7 @@ export function send<const TAbi extends Abi, TName extends ContractFunctionName<
         account: signer,
         address: call.address,
         abi: [...call.abi, ...settlementErrors] as Abi,
-        functionName: call.functionName as string,
+        functionName: call.functionName,
         args: call.args as readonly unknown[],
         ...fees,
       });

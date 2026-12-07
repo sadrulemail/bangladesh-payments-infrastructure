@@ -1,5 +1,13 @@
 /** Inward remittance corridors: rates, origination, compliance review and the incentive pool. */
-import { REMITTANCE_STATUSES, basisPoints, convertToTaka, instructions, toCode, toReference } from "@takarail/sdk";
+import {
+  REMITTANCE_STATUSES,
+  basisPoints,
+  convertToTaka,
+  formatTaka,
+  instructions,
+  toCode,
+  toReference,
+} from "@takarail/sdk";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
@@ -19,7 +27,7 @@ import {
   sourceAmount,
   takaAmount,
 } from "../http/schemas";
-import { badRequest, forbidden, notFound } from "../lib/errors";
+import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
 
 interface CorridorRate {
   id: string;
@@ -138,7 +146,8 @@ export function remittanceRoutes(app: FastifyInstance): void {
                 r.beneficiary, bp.label AS beneficiary_label, bp.district AS beneficiary_district,
                 ba.institution_id AS beneficiary_institution,
                 r.amount, r.incentive, r.incentive_paid, r.source_amount, r.rate, r.purpose, r.sender_ref,
-                r.status, r.reason, r.created_at, r.settled_at, r.tx_hash, r.settlement_tx_hash
+                r.status, r.reason, r.created_at, r.settled_at, r.tx_hash, r.settlement_tx_hash,
+                r.incentive_settled_at, r.incentive_tx_hash
            FROM remittances r
            JOIN corridors c ON c.id = r.corridor_id
            JOIN institutions o ON o.id = r.originator_id
@@ -280,5 +289,68 @@ export function remittanceRoutes(app: FastifyInstance): void {
         functionName: "transferAndCall",
         args: [contracts.gateway.address, body.amount, instructions.incentiveFunding()],
       }),
+  });
+
+  route(app, {
+    method: "GET",
+    url: "/v1/remittances/incentives-owed",
+    tag: "Remittances",
+    summary: "Incentives deferred because the pool was short, oldest first, with the pool that can pay them",
+    access: "operator",
+    handler: async () => {
+      const [owed, policy] = await Promise.all([
+        query<{ incentive: string }>(
+          pool,
+          `SELECT r.id, r.corridor_id, r.originator_id, o.name AS originator_name, r.beneficiary,
+                  bp.label AS beneficiary_label, r.amount, r.incentive, r.settled_at, r.settlement_tx_hash
+             FROM remittances r
+             JOIN institutions o ON o.id = r.originator_id
+             LEFT JOIN account_profiles bp ON bp.address = r.beneficiary
+            WHERE r.status = 'Paid' AND NOT r.incentive_paid AND r.incentive > 0
+            ORDER BY r.id`,
+        ),
+        queryOne<{ incentivePool: string }>(pool, "SELECT incentive_pool FROM gateway_policy WHERE id = 1"),
+      ]);
+      const total = owed.reduce((sum, row) => sum + BigInt(row.incentive), 0n);
+      return { pool: policy?.incentivePool ?? "0", total, count: owed.length, remittances: owed };
+    },
+  });
+
+  route(app, {
+    method: "POST",
+    url: "/v1/remittances/:id/incentive",
+    tag: "Remittances",
+    summary: "Pay an incentive that was deferred because the pool was short",
+    access: ["treasury"],
+    params: idParams,
+    handler: async ({ params, operator }) => {
+      const remittance = await queryOne<{ status: string; incentive: string; incentivePaid: boolean }>(
+        pool,
+        "SELECT status, incentive, incentive_paid FROM remittances WHERE id = $1",
+        [params.id],
+      );
+      if (!remittance) throw notFound(`Remittance ${params.id}`);
+      const incentive = BigInt(remittance.incentive);
+      if (remittance.status !== "Paid" || remittance.incentivePaid || incentive === 0n) {
+        throw conflict(`No incentive is owed on remittance ${params.id}`);
+      }
+      const policy = await queryOne<{ incentivePool: string }>(
+        pool,
+        "SELECT incentive_pool FROM gateway_policy WHERE id = 1",
+      );
+      const available = BigInt(policy?.incentivePool ?? 0);
+      if (incentive > available) {
+        throw conflict(
+          `The incentive pool holds ${formatTaka(available)}: fund it with at least ` +
+            `${formatTaka(incentive - available)} more`,
+        );
+      }
+
+      return execute(operator, "incentive.settle", { id: params.id, incentive }, signerOfOperator(operator), {
+        ...contracts.gateway,
+        functionName: "settleIncentive",
+        args: [params.id],
+      });
+    },
   });
 }

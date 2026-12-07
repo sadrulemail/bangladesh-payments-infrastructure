@@ -11,8 +11,17 @@ const NUMBER = /^-?\d+(\.\d+)?$/;
  */
 const neutralise = (text: string) => (FORMULA_START.exec(text) && !NUMBER.exec(text) ? `'${text}` : text);
 
+/** The text of one cell. Report rows hold text, numbers and amounts; anything else is written as JSON. */
+const cellText = (value: unknown): string => {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  return JSON.stringify(value);
+};
+
 const escape = (value: unknown) => {
-  const text = neutralise(value === null || value === undefined ? "" : String(value));
+  const text = neutralise(cellText(value));
   return NEEDS_QUOTES.exec(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 

@@ -10,7 +10,7 @@ import { pool, query, queryOne } from "../db/pool";
 import { execute } from "../http/commands";
 import { route } from "../http/route";
 import { address, idParams, purposeCode, reference, takaAmount } from "../http/schemas";
-import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
+import { ContractRevert, badRequest, conflict, forbidden, notFound } from "../lib/errors";
 
 /** Payouts sent in one transaction. Keeps a chunk well inside the block gas limit. */
 const PAYOUTS_PER_TRANSACTION = 40;
@@ -152,10 +152,14 @@ export function disbursementRoutes(app: FastifyInstance): void {
         );
         return { ...result, merkleRoot: tree.root, total: tree.total, count: tree.count };
       } catch (error) {
-        await pool.query("DELETE FROM disbursement_payout_lists WHERE payer = $1 AND batch_ref = $2", [
-          body.payer,
-          body.batchRef,
-        ]);
+        // Only a rejection proves the batch is not on chain. After any other failure, a wait for the
+        // receipt that timed out for instance, the batch may still settle and needs its list.
+        if (error instanceof ContractRevert) {
+          await pool.query("DELETE FROM disbursement_payout_lists WHERE payer = $1 AND batch_ref = $2", [
+            body.payer,
+            body.batchRef,
+          ]);
+        }
         throw error;
       }
     },

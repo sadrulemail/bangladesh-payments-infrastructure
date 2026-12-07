@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { address, exchangeRate, reference, shortCode, takaAmount } from "../src/http/schemas";
+import { address, exchangeRate, isoDate, reference, shortCode, takaAmount } from "../src/http/schemas";
 
 describe("Input schemas", () => {
   it("reads a taka amount as poisha", () => {
@@ -28,6 +28,13 @@ describe("Input schemas", () => {
     );
     assert.equal(address.safeParse("0x1234").success, false);
     assert.equal(address.safeParse("AbCdEf0123456789aBcDeF0123456789AbCdEf0123").success, false);
+  });
+
+  it("reads a calendar date and refuses a day the calendar does not have", () => {
+    assert.equal(isoDate.parse("2028-02-29"), "2028-02-29");
+    for (const value of ["2026-02-29", "2026-02-30", "2026-04-31", "2026-13-01", "0000-01-01", "2026-1-5"]) {
+      assert.equal(isoDate.safeParse(value).success, false, value);
+    }
   });
 
   it("keeps references and codes short enough for a bytes32 on chain", () => {

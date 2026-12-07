@@ -118,8 +118,13 @@ const remittancePaid: Projection<{ id: bigint; incentive: bigint; incentivePaid:
   }
 };
 
-const incentiveSettled: Projection<{ id: bigint; incentive: bigint }> = async (db, { args }) => {
-  await db.query("UPDATE remittances SET incentive_paid = true WHERE id = $1", [args.id]);
+const incentiveSettled: Projection<{ id: bigint; incentive: bigint }> = async (db, { args, blockTime, txHash }) => {
+  await db.query(
+    `UPDATE remittances
+        SET incentive_paid = true, incentive_settled_at = $2, incentive_tx_hash = $3
+      WHERE id = $1`,
+    [args.id, blockTime, txHash],
+  );
   await db.query("UPDATE gateway_policy SET incentive_pool = incentive_pool - $1 WHERE id = 1", [args.incentive]);
 };
 
