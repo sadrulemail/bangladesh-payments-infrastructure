@@ -1,6 +1,6 @@
 {
   "name": "@takarail/contracts",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "TakaRail settlement contracts",
   "license": "MIT",
@@ -9,7 +9,7 @@
     "chain": "hardhat node --port 8645",
     "deploy:local": "hardhat run scripts/deploy.ts --network local",
     "spec": "hardhat compile --quiet && mocha",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "hardhat compile --quiet && tsc --noEmit",
     "build": "hardhat compile && hardhat run scripts/export-abi.ts",
     "export-abi": "hardhat run scripts/export-abi.ts"
   },
@@ -19,6 +19,8 @@
     "@nomicfoundation/hardhat-network-helpers": "^1.1.2",
     "@openzeppelin/contracts": "5.6.1",
     "@openzeppelin/merkle-tree": "^1.0.8",
+    "@typechain/ethers-v6": "^0.5.1",
+    "@typechain/hardhat": "^9.1.0",
     "@types/chai": "^4.3.20",
     "@types/mocha": "^10.0.10",
     "@types/node": "^22.15.0",
@@ -28,6 +30,7 @@
     "hardhat": "^2.29.1",
     "mocha": "^10.8.2",
     "ts-node": "^10.9.2",
+    "typechain": "^8.3.2",
     "typescript": "~5.9.3"
   }
 }

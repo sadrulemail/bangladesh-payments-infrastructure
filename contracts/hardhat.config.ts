@@ -1,5 +1,6 @@
 import "@nomicfoundation/hardhat-ethers";
 import "@nomicfoundation/hardhat-chai-matchers";
+import "@typechain/hardhat";
 
 import path from "node:path";
 
@@ -33,6 +34,11 @@ const config: HardhatUserConfig = {
   },
   paths: {
     sources: "./src",
+  },
+  // Typed bindings for the specs and the deploy script, generated on every compile.
+  typechain: {
+    outDir: "typechain-types",
+    target: "ethers-v6",
   },
   networks: {
     hardhat: {

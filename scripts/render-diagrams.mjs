@@ -6,6 +6,7 @@
  *
  *   pnpm diagrams
  */
+/* global window, document -- read inside page callbacks, which Playwright runs in the browser */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
